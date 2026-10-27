@@ -5,7 +5,12 @@
 
 **批量处理**：所有样本一次调用完成，不是一条一条问。
 160 条样本逐条调用要 160 次请求、好几分钟；打包成一批通常 1–3 次就能完成。
+
+**品牌归一**：同一品牌会有多种写法（「紫鹿」「紫鹿0酒精」），单条答案里看不出来，
+抽完后在整个任务范围内再让模型归并一次。
 """
+
+import json
 
 EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何其他内容。
 
@@ -27,7 +32,10 @@ EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何�
 
 规则：
 - results 必须覆盖输入的每一个编号，id 与输入编号一一对应，不能漏、不能重排。
-- brand_name 只能是真实的品牌名或具体产品型号名，按原文写法保留。
+- brand_name 写品牌本身，不要带属性词、规格词、品类词。原文写「紫鹿0酒精」就填「紫鹿」，
+  写「维达冰感湿巾」就填「维达」，写「清风冰感降温湿巾」就填「清风」。
+  只有当原文提到的是没有母品牌的独立产品名时才保留全名。
+- 同一段回答里同一品牌只出现一次，取最靠前的位次。
 - 品类词、成分词、功能词、形容词、动作词、身体部位、时间单位都不算品牌。
 - rank 只在回答明确给出有序推荐时才有值（编号列表、第 1/2/3、首选/其次/再次），取 1、2 或 3；同一品牌只取最靠前的一个位次。散文里提到但没有顺序，rank 为 null。
 - is_target 为 true 仅当该名字就是目标品牌（含目标品牌的别名和完整产品名）。
@@ -65,37 +73,101 @@ def _is_target(name: str, llm_flag, targets: set) -> bool:
     return any(t and (t in name or name in t) for t in targets)
 
 
-# 品牌名后面常跟着品类词、属性词，直接统计会把同一个品牌拆成多条。
-# 例：「维达冰感湿巾」「维达」要归并成「维达」；「清风冰感降温湿巾」「清风」归并成「清风」。
-_GENERIC_TAIL_WORDS = (
-    "湿纸巾", "湿巾", "湿厕纸", "纸巾",
-    "凉感", "冰感", "降温", "冷感", "清凉", "冰爽", "冰巾",
-    "喷雾", "毛巾", "贴", "凝露", "凝胶",
-)
+CONSOLIDATE_SYSTEM = """你是品牌名归一器。只输出 JSON，不要输出其他内容。
+
+给你一批从 AI 答案里抽出来的名字，里面可能有同一个品牌的不同写法：带了属性、规格、口味、品类词，或者只写了品牌名。
+
+输出格式（严格遵守）：
+{"mapping": [{"names": ["紫鹿0酒精", "紫鹿冰感湿巾"], "brand": "紫鹿"}]}
+
+规则：
+- 只有确实指同一个品牌时才归并。品牌后的属性、规格、品类词要剥掉：
+  「紫鹿」「紫鹿0酒精」「紫鹿无酒精」「紫鹿冰感湿巾」都归到「紫鹿」。
+- 独立产品线、子品牌、系列名不要并到母品牌。「花王乐而雅」是独立产品线，
+  不要并成「花王」；「维达商用」也不并成「维达」。
+- 只是同一品牌大小写、空格、全半角差异的，归到其中写法最规范的一个。
+- 已经干净的品牌名原样保留，不要为了凑组去合并无关品牌。
+- 必须覆盖输入的每一个名字，且每个名字只能出现在一个组里。
+- brand 不能为空字符串。
+"""
 
 
-def _canonical_brand(name: str, tokens: list[str]) -> str:
-    """把「品牌+品类/属性」收敛到品牌本身。只在能安全剥离时收敛。"""
-    text = (name or "").strip()
-    if not text:
-        return text
-    original = text
-    # 先剥品类与别名（长的优先，避免「冰感湿巾」被「湿巾」先剥掉）。
-    for token in sorted([t for t in tokens if len(t) >= 2], key=len, reverse=True):
-        if text.endswith(token) and len(text) > len(token):
-            text = text[: -len(token)].strip(" 　·-—_/（）()[]【】")
-    # 再剥残留的通用属性词。
-    changed = True
-    while changed and len(text) > 2:
-        changed = False
-        for word in _GENERIC_TAIL_WORDS:
-            if text.endswith(word) and len(text) - len(word) >= 2:
-                text = text[: -len(word)].strip(" 　·-—_/（）()[]【】")
-                changed = True
-    # 剥完太短就还原，避免把正常品牌名削没了。
-    if len(text) < 2:
-        return original
-    return text
+async def consolidate_brand_names(llm, names: list[str], category: str, all_names: dict[str, int]) -> dict[str, str]:
+    """让内部模型把同一品牌的不同写法归到一个名字，返回 {原名: 品牌名}。
+
+    单条答案内部看不出「紫鹿」和「紫鹿0酒精」是同一个品牌，必须在整个任务
+    范围内做一次语义归一。模型不可用时退回代码规则。
+    """
+    unique = sorted({(name or "").strip() for name in names if (name or "").strip()})
+    if not unique:
+        return {}
+    if len(unique) == 1:
+        return {unique[0]: unique[0]}
+    payload = {"category": category, "names": unique}
+    result = await llm(CONSOLIDATE_SYSTEM, json.dumps(payload, ensure_ascii=False))
+    mapping: dict[str, str] = {}
+    if isinstance(result, dict) and not result.get("unavailable"):
+        for group in result.get("mapping") or []:
+            if not isinstance(group, dict):
+                continue
+            brand = str(group.get("brand") or "").strip()
+            if not brand:
+                continue
+            for name in group.get("names") or []:
+                text = str(name or "").strip()
+                if text in unique:
+                    mapping[text] = brand
+    missing = [name for name in unique if name not in mapping]
+    if missing:
+        # 模型漏掉的名字用代码规则补，避免归并后名字凭空消失。
+        fallback = consolidate_by_affix(missing)
+        mapping.update(fallback)
+    return mapping
+
+
+def consolidate_by_affix(names: list[str], max_affix: int = 12) -> dict[str, str]:
+    """把同一品牌的多种写法收敛到一个代表名，返回 {原名: 代表名}。
+
+    不靠品类词表——写法和属性组合无穷尽（「紫鹿」「紫鹿0酒精」），
+    改用跨样本的名字关系：短名是长名的前缀或后缀时，并到短名。
+
+    例：紫鹿 / 紫鹿0酒精 -> 紫鹿；维达 / 维达冰感湿巾 -> 维达。
+    要求短名至少 2 字，且长名多出来的部分不超过 max_affix 字，
+    避免把「维达」和一个长句子并到一起。
+    """
+    unique = []
+    seen = set()
+    for name in names:
+        text = (name or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            unique.append(text)
+    # 短的先当代表，长的再去找它前缀/后缀里已有的代表。
+    unique.sort(key=len)
+    mapping: dict[str, str] = {}
+    for name in unique:
+        if name in mapping:
+            continue
+        mapping[name] = name
+    for name in unique:
+        if mapping[name] != name:
+            continue
+        for short in unique:
+            if short == name or len(short) < 2 or len(short) >= len(name):
+                continue
+            if len(name) - len(short) > max_affix:
+                continue
+            if name.startswith(short) or name.endswith(short):
+                mapping[name] = mapping.get(short, short)
+                break
+    # 代表名本身也可能是别的名字的子串，统一收敛一次。
+    for name, rep in list(mapping.items()):
+        chain = 0
+        while mapping.get(rep, rep) != rep and chain < 5:
+            rep = mapping[rep]
+            chain += 1
+        mapping[name] = rep
+    return mapping
 
 
 def _normalize(
@@ -115,7 +187,7 @@ def _normalize(
         raw_name = str(raw.get("brand_name") or "").strip()
         if not raw_name:
             continue
-        name = _canonical_brand(raw_name, tokens)
+        name = raw_name
         if name in seen:
             # 同一条答案里既写了「维达」又写了「维达冰感湿巾」，归并后重复，取更靠前的位次。
             continue

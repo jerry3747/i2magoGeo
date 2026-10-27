@@ -12,7 +12,7 @@ from app.db import SessionLocal
 from app.models import Cognition, Mention, Query, QuerySet, Report, Sample, Subject, Task, utcnow
 from app.quota import settle
 from app.services.classify import classify_input, decide_intent
-from app.services.extract import extract_mentions_batch
+from app.services.extract import consolidate_brand_names, extract_mentions_batch
 from app.services.parse_answer import is_refusal
 from app.services.queries import accept_questions, dimension_counts, valid_category_aliases
 from app.worker.drafting import build_drafts
@@ -416,12 +416,32 @@ async def step_stats(task_id: str, llm) -> None:
         if results is None:
             # 内部模型不可用就无法做统计，这一步失败并可重试。
             raise StepFailed("running_stats", "stats_llm_unavailable")
+        # 同一品牌会有多种写法（「紫鹿」「紫鹿0酒精」），单条答案里看不出来，
+        # 抽完后在整个任务范围内让模型归并一次；模型不可用时退回代码规则。
+        all_names = [
+            item["brand_name"]
+            for mentions in results
+            for item in mentions
+            if item.get("brand_name")
+        ]
+        canon = await consolidate_brand_names(llm, all_names, category, {})
+        merged = {name: rep for name, rep in canon.items() if rep != name}
+        if merged:
+            logger.info("品牌名归并 %d 个写法 -> %d 个品牌：%s", len(merged), len(set(merged.values())), merged)
         for sample, mentions in zip(samples, results):
+            seen_names = set()
             for item in mentions:
+                raw_name = item["brand_name"]
+                name = canon.get(raw_name, raw_name) if raw_name else raw_name
+                if name and name in seen_names:
+                    # 归并后同一答案里出现重复，只保留第一次（位次更靠前）。
+                    continue
+                if name:
+                    seen_names.add(name)
                 db.add(
                     Mention(
                         sample_id=sample.id,
-                        brand_name=item["brand_name"][:200],
+                        brand_name=name[:200],
                         is_target=item["is_target"],
                         rank=item["rank"],
                         category_hit=item["category_hit"],
