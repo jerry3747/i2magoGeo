@@ -92,7 +92,7 @@ awaiting_confirmation → cancelled
 
 | 平台 | 参数 | 作用 |
 | --- | --- | --- |
-| DeepSeek | `localization` + 查询语法 `lang:` | `localization` 传国内 IP 做本地化提示；`lang:zh`（`SEARCH_LANG`）在引擎层限定语言。只有 IP 提示不够，实测仍会混入日文页 |
+| DeepSeek | `localization` + 搜索语法 `lang:` 与 `-site:` | `localization` 传国内 IP 做提示；`lang:zh` 限语言；`-site:` 排除港台澳新马与海外华人站。只有 IP 提示不够，实测仍会混入日文页和港台站 |
 | 元宝 | `web_search_options.user_location` | 传 `country=CN` 与城市，检索按国内位置就近 |
 | 豆包 | `Filter.IcpHostOnly` | 只返回有 ICP 备案的国内站点。比列举屏蔽域名可靠——外站列不完 |
 | Kimi / 千问 | 无对应参数 | 背后的搜索引擎本身中文优先，实测信源已是国内站点 |
@@ -101,7 +101,11 @@ awaiting_confirmation → cancelled
 
 DeepSeek 支持搜索语法：`site:`、`-site:`、`-词`、`-"短语"`、`"精确短语"`、`lang:`、`after:`、`before:`，query 里的语法会原样透传给搜索服务。我们只用 `lang:zh` 限定语言，不列举站点——列站点永远列不全。
 
-注意 `lang:zh` 管的是**语言**不是**地区**：繁体中文的港台站、海外华人电商（hktvmall、weee 等）仍会进来。要压到大陆站点需要另外加 `-site:`，属于黑名单思路，暂不做。
+注意 `lang:zh` 只管语言、不管地区：港台繁体站和海外华人电商照样进来。所以还要用 `-site:` 排除，配置项是 `SEARCH_EXCLUDE_SITES`。
+
+只写顶级域时按后缀排除：`-site:hk` 会把 `hktvmall.com`、`wonderfull.hk` 一起排掉，比逐个列域名省得多。当前排除：`hk,tw,mo,sg,my` 加 weee、hwahae、donki、epochtimes、6park、wenxuecity、huaren。
+
+**query 上限 128 字符**，`lang:` 和每条约 15 字符的 `-site:` 加起来很快到顶。修饰符按配置顺序塞，塞不下就丢弃并写日志——搜索词本身优先，不会被语法挤掉。现在实际只能塞下约 10 个条件，所以排除名单要按出现频率排优先级。
 
 搜索字段比完整问题短时，适配器把问题截到该平台上限，优先在句号、逗号或空格处截断，并同时保存完整问题与实际搜索串。再测使用当初保存的搜索串，不再截一遍，避免两次截断不一致。这是长度适配，不是重新设计问题。
 

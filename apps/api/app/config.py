@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     # DeepSeek 搜索语法 lang:，限定结果语言。localization 只是 IP 提示，
     # 不限定语言仍会混入日文、英文页面。留空则不追加。
     search_lang: str = "zh"
+    # DeepSeek 搜索语法的 -site: 排除项，逗号分隔。
+    # 只写顶级域时按后缀排除（hk 会连 hktvmall.com 一起排掉），
+    # 写域名则精确排除。query 上限 128 字符，超出部分会被丢弃。
+    search_exclude_sites: str = (
+        "hk,tw,mo,sg,my,"
+        "weee.com,hwahae.com,donki.com,"
+        "epochtimes.com,6park.com,wenxuecity.com,huaren.us"
+    )
     # 元宝 TokenHub 的 web_search_options.user_location。
     search_region: str = "Beijing"
     search_city: str = "Beijing"

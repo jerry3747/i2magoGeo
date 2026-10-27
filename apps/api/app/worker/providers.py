@@ -7,6 +7,8 @@
 浏览器不持有这些密钥。小红书点点只提供对话 API、没有独立搜索接口，不接入。
 """
 
+import logging
+
 import httpx
 
 from app.config import get_settings
@@ -40,6 +42,28 @@ ANSWER_SYSTEM_SEARCH_FORCED = (
     "回答要直接面向问题。"
     "不要因为这段说明特意提到或避开任何品牌。"
 )
+
+# DeepSeek 的 query 上限 128 字符，搜索语法会原样透传给搜索服务。
+logger = logging.getLogger("i2mago.provider")
+QUERY_LIMIT = 128
+
+
+def _build_query(search_text: str, lang: str, excludes: list[str]) -> tuple[str, list[str]]:
+    """把语言与站点排除条件拼进 query，返回 (查询串, 因超长被丢弃的条件)。
+
+    修饰符按配置顺序塞，塞不下就丢——搜索词本身优先，不能被语法挤掉。
+    """
+    suffix = ""
+    dropped: list[str] = []
+    parts = ([f"lang:{lang}"] if lang else []) + [f"-site:{item}" for item in excludes]
+    for part in parts:
+        candidate = f" {part}"
+        if len(search_text) + len(suffix) + len(candidate) <= QUERY_LIMIT:
+            suffix += candidate
+        else:
+            dropped.append(part)
+    room = max(1, QUERY_LIMIT - len(suffix))
+    return search_text[:room] + suffix, dropped
 
 
 def _sources_block(question: str, results: list[dict]) -> str:
@@ -98,12 +122,12 @@ class DeepSeekProvider:
         settings = get_settings()
         if not settings.deepseek_api_key:
             raise FatalProviderError("missing_api_key")
-        # 用搜索语法限定语言。localization 只是 IP 提示，实际仍会混入日文、
-        # 英文页面；lang: 是引擎层面的过滤，query 里的语法会原样透传。
-        query = search_text
-        if settings.search_lang:
-            suffix = f" lang:{settings.search_lang}"
-            query = search_text[: max(1, 128 - len(suffix))] + suffix
+        # 用搜索语法限定语言与站点。localization 只是 IP 提示，实际仍会混入
+        # 日文页和港台、海外华人站；lang: 与 -site: 才是引擎层面的过滤。
+        excludes = [item.strip() for item in (settings.search_exclude_sites or "").split(",") if item.strip()]
+        query, dropped = _build_query(search_text, settings.search_lang, excludes)
+        if dropped:
+            logger.warning("搜索修饰符超出 128 字符被丢弃：%s", dropped)
         body = {
             "query": query,
             "count": 8,
