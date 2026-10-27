@@ -61,9 +61,11 @@ def brand_metrics(samples: list[dict]) -> dict:
 def category_metrics(samples: list[dict]) -> dict:
     den = len(samples)
     any_brand = 0
+    target = 0
     category_hit = 0
     ordered = 0
     brand_counts: dict[str, int] = defaultdict(int)
+    brand_is_target: dict[str, bool] = {}
     rank_counts: dict[int, dict[str, int]] = {1: defaultdict(int), 2: defaultdict(int), 3: defaultdict(int)}
     first_seen: dict[str, int] = {}
     for index, sample in enumerate(samples):
@@ -74,6 +76,12 @@ def category_metrics(samples: list[dict]) -> dict:
             category_hit += 1
         if any(rank for rank in presence.values()):
             ordered += 1
+        for item in sample.get("mentions") or []:
+            name = (item.get("brand_name") or "").strip()
+            if name and item.get("is_target"):
+                brand_is_target[name] = True
+        if any(item.get("is_target") for item in sample.get("mentions") or []):
+            target += 1
         for name, rank in presence.items():
             brand_counts[name] += 1
             first_seen.setdefault(name, index)
@@ -103,9 +111,13 @@ def category_metrics(samples: list[dict]) -> dict:
                 "top1_count": rank_counts[1][name],
                 "top2_count": rank_counts[2][name],
                 "top3_count": rank_counts[3][name],
+                # 目标品牌与竞品在排行榜里要能区分开。
+                "is_target": bool(brand_is_target.get(name)),
             }
         )
     return {
+        # 检测对象本身的提及率。输入里带品牌时它是核心指标，竞品是其余行。
+        "target_mention": _ratio(target, den),
         "brand_presence": _ratio(any_brand, den),
         "category_mention": _ratio(category_hit, den),
         "ordered_ratio": _ratio(ordered, den),

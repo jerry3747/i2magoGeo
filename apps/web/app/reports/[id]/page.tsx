@@ -45,6 +45,7 @@ type Report = {
 
 const NAMES: Record<string, string> = {
   brand_mention: "品牌提及率",
+  target_mention: "目标提及率",
   top1: "Top1 提及率",
   top2: "Top2 提及率",
   top3: "Top3 提及率",
@@ -106,8 +107,13 @@ export default function ReportPage() {
   const compare = report.summary.compare;
   const isCompare = report.template === "compare";
   const isBrand = isCompare ? report.detected_type === "brand" : report.template === "brand";
+  // 品类检测里输入可能带品牌（「维达冰感湿巾」），这时核心指标是目标提及率，
+  // 其余品牌是竞品；只有纯品类输入才退回「品牌出现率」。
+  const hasTarget = !isBrand && Boolean(report.summary.metrics.target_mention);
   const keys = isBrand
     ? ["brand_mention", "top1", "top2", "top3", "ordered_ratio"]
+    : hasTarget
+    ? ["target_mention", "category_mention", "top1", "top2", "top3"]
     : ["brand_presence", "category_mention", "top1", "top2", "top3"];
 
   const sample = report.summary.sample;
@@ -323,7 +329,14 @@ export default function ReportPage() {
                       <td className="mono" style={{ color: index < 3 ? "var(--brand)" : "var(--ink-4)", fontSize: 12 }}>
                         {String(index + 1).padStart(2, "0")}
                       </td>
-                      <td style={{ fontWeight: 500, color: "var(--ink)" }}>{String(row.brand)}</td>
+                      <td style={{ fontWeight: 500, color: "var(--ink)", whiteSpace: "nowrap" }}>
+                        {String(row.brand)}
+                        {Boolean(row.is_target) && (
+                          <span className="badge brand" style={{ marginLeft: 6, fontSize: 11 }}>
+                            检测对象
+                          </span>
+                        )}
+                      </td>
                       <td className="num">{percent(box)}</td>
                       <td>
                         <span className="track" style={{ display: "block", height: 3 }}>

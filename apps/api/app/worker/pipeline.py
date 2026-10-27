@@ -473,7 +473,13 @@ async def step_report(task_id: str) -> None:
             baseline = db.query(Report).filter(Report.task_id == baseline_task.id).first()
             template = "brand" if subject.detected_type == "brand" else "category"
         verified = [item.get("text") for item in payload.get("evidence") or [] if item.get("verified") and item.get("text")]
-        status = finish_report(db, task, template, verified, baseline)
+        target = {
+            "name": str(payload.get("display_name") or (subject.display_name if subject else "") or ""),
+            "input_text": str(payload.get("input_text") or ""),
+            "category": str(payload.get("category") or ""),
+            "aliases": [str(item) for item in payload.get("target_aliases") or []],
+        }
+        status = finish_report(db, task, template, verified, baseline, target)
         if status != "failed":
             task.finished_at = utcnow()
         db.commit()
@@ -528,7 +534,14 @@ def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: 
     else:
         display = category or subject.input_text
         category = category or subject.input_text
+        # 检测对象始终是用户输入本身。输入的品类名里常带品牌（「维达冰感湿巾」），
+        # 这时要检测的就是它，其它品牌都是竞品；只有输入与 category 完全相同的
+        # 纯品类（如「冰感湿巾」）才没有目标品牌。
         targets = []
+        if subject.input_text and subject.input_text.strip() != category.strip():
+            for item in [subject.input_text.strip(), *names]:
+                if item and item != category and item not in targets:
+                    targets.append(item)
         names = [name for name in names if name != category]
     aliases = valid_category_aliases(category, str(context.get("parent_category") or ""), context.get("category_aliases") or [])
     # 具体品类要写进问题，不能因为出现在产品名里就被禁用。
