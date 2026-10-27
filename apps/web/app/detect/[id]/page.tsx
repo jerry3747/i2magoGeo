@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
 
-type QueryItem = { cluster: string; text: string };
+type QueryItem = { cluster: string; text: string; search_terms?: string[] };
 type Cognition = {
   category: string;
   parent_category: string;
@@ -396,11 +396,12 @@ function branchesFor(data: Progress, index: number, live: number): Branch[] {
   }
   if (index === 2) {
     const queries = data.queries || [];
-    if (!queries.length) return [{ title: "正在构建问题", lines: ["围绕具体品类写无品牌问题"] }];
+    if (!queries.length) return [{ title: "正在构建问题", lines: ["围绕四个维度写无品牌问题"] }];
     const groups = new Map<string, string[]>();
     for (const query of queries) {
       const bucket = groups.get(query.cluster) || [];
-      bucket.push(query.text);
+      const terms = (query.search_terms || []).filter(Boolean);
+      bucket.push(terms.length > 1 ? `${query.text}｜搜索词：${terms.join(" / ")}` : query.text);
       groups.set(query.cluster, bucket);
     }
     return Array.from(groups.entries()).map(([title, items]) => ({ title, items }));

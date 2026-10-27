@@ -137,7 +137,11 @@ def progress(task_id: str, request: Request):
             raise ApiError(429, "rate_limited", "操作过于频繁")
         task = _own(db, user.id, task_id)
         subject = db.get(Subject, task.subject_id)
-        total = db.query(Query).filter(Query.query_set_id == task.query_set_id).count() if task.query_set_id else 0
+        # 总条数按每题实际搜索词数累加，历史任务只有 1 个搜索词也正确。
+        total = 0
+        if task.query_set_id:
+            rows = db.query(Query).filter(Query.query_set_id == task.query_set_id).all()
+            total = sum(max(1, len(row.search_texts or [])) for row in rows)
         providers = {}
         for name in get_settings().platform_names:
             done = db.query(Sample).filter(Sample.task_id == task.id, Sample.provider == name, Sample.status == "succeeded").count()
@@ -176,7 +180,14 @@ def _board(db: Session, task: Task) -> dict:
     queries = []
     if task.query_set_id:
         rows = db.query(Query).filter(Query.query_set_id == task.query_set_id).order_by(Query.position).all()
-        queries = [{"cluster": row.cluster, "text": row.text} for row in rows]
+        queries = [
+            {
+                "cluster": row.cluster,
+                "text": row.text,
+                "search_terms": list(row.search_texts or [row.search_text]),
+            }
+            for row in rows
+        ]
     return {
         "cognition": {
             "category": payload.get("category") or "",

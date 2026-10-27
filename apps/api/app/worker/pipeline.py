@@ -14,7 +14,7 @@ from app.quota import settle
 from app.services.classify import classify_input, decide_intent
 from app.services.extract import extract_mentions_batch
 from app.services.parse_answer import is_refusal
-from app.services.queries import accept_queries, valid_category_aliases
+from app.services.queries import accept_questions, dimension_counts, valid_category_aliases
 from app.worker.drafting import build_drafts
 from app.worker.fetch_site import fetch_site
 from app.worker.http_retry import FatalProviderError, with_retry
@@ -227,39 +227,42 @@ async def step_queries(task_id: str, llm) -> None:
     system = load_query_prompt()
     target = get_settings().query_target
     user = (
-        f"请生成 {target} 条无品牌问题。品牌名不要写进问题。"
-        "认知、选购、使用、排查类问题必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
+        f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
+        "每条配 3 个同义不同形的搜索词。品牌名不要写进问题和搜索词。"
+        "除场景方案外，其余维度必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
         + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions")})
     )
     raw = await llm(system, user)
     if not isinstance(raw, dict) or raw.get("unavailable"):
         raise StepFailed("running_queries", "missing_api_key")
-    accepted, _leaked = accept_queries(raw, banned)
+    accepted, _leaked = accept_questions(raw, banned, target)
     rounds = 0
     while len(accepted) < target and rounds < 2:
         rounds += 1
         extra = await llm(system, user + "\n已有问题不要重复，只补充不足的问句。\n" + "\n".join(item["text"] for item in accepted))
         if isinstance(extra, dict) and not extra.get("unavailable"):
-            more, _leaked_more = accept_queries(extra, banned)
+            more, _leaked_more = accept_questions(extra, banned, target)
             seen = {item["text"] for item in accepted}
             for item in more:
                 if item["text"] not in seen:
                     accepted.append(item)
                     seen.add(item["text"])
-    # 模型可能多给，按目标截断，保证「问题数 × 平台数 = 采样条数」这个口径成立。
+    # 模型可能多给，按目标截断，保证「问题数 × 搜索词数 × 平台数 = 采样条数」口径成立。
     accepted = accepted[:target]
     # 下限跟着目标走：目标调小到 12 时，不能再拿 20 这个硬门槛卡住。
-    # 目标是 40 时仍保留下限 20，避免模型只给出少量问题就进入采样。
-    minimum = min(20, get_settings().query_target)
+    # 目标是 30 时仍保留下限 20，避免模型只给出少量问题就进入采样。
+    minimum = min(20, target)
     if len(accepted) < minimum:
         raise StepFailed("running_queries", "not_enough_queries")
+    counts = dimension_counts(accepted)
+    logger.info("问题设计完成：%d 条，维度分布 %s", len(accepted), counts)
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
         query_set = QuerySet(subject_id=subject_id, version=1, source_json=raw if isinstance(raw, dict) else {})
         db.add(query_set)
         db.flush()
-        for index, item in enumerate(accepted[:40]):
+        for index, item in enumerate(accepted):
             db.add(
                 Query(
                     query_set_id=query_set.id,
@@ -267,6 +270,7 @@ async def step_queries(task_id: str, llm) -> None:
                     position=index,
                     text=item["text"],
                     search_text=item["search_text"],
+                    search_texts=item.get("search_texts") or [item["search_text"]],
                     intent=item["intent"],
                     funnel_stage=item["funnel_stage"],
                     desired_mention_angle=item["desired_mention_angle"],
@@ -289,15 +293,23 @@ async def step_sampling(task_id: str, providers) -> None:
         queries = db.query(Query).filter(Query.query_set_id == task.query_set_id).order_by(Query.position).all()
         pending = []
         for query in queries:
-            for provider in providers:
-                existing = (
-                    db.query(Sample)
-                    .filter(Sample.task_id == task.id, Sample.query_id == query.id, Sample.provider == provider.name)
-                    .first()
-                )
-                if existing and existing.status == "succeeded":
-                    continue
-                pending.append((query.id, query.text, query.search_text, provider.name))
+            # 每个问题有多个搜索词，逐条采样，用 variant 区分。
+            terms = query.search_texts or [query.search_text]
+            for variant, term in enumerate(terms):
+                for provider in providers:
+                    existing = (
+                        db.query(Sample)
+                        .filter(
+                            Sample.task_id == task.id,
+                            Sample.query_id == query.id,
+                            Sample.provider == provider.name,
+                            Sample.variant == variant,
+                        )
+                        .first()
+                    )
+                    if existing and existing.status == "succeeded":
+                        continue
+                    pending.append((query.id, query.text, term, provider.name, variant))
         task_pk = task.id
     finally:
         db.close()
@@ -310,22 +322,22 @@ async def step_sampling(task_id: str, providers) -> None:
     for item in pending:
         buckets.setdefault(item[3], []).append(item)
 
-    async def run_one(query_id, question, search_text, provider_name) -> None:
+    async def run_one(query_id, question, search_text, provider_name, variant) -> None:
         provider = provider_map[provider_name]
         try:
             results = await with_retry(lambda: provider.search(search_text, question))
             answer = await with_retry(lambda: provider.answer(search_text, question, results))
             text = (answer.get("text") or "").strip()
             if is_refusal(text):
-                _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal")
+                _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal", variant)
             else:
-                _save_sample(task_pk, query_id, provider_name, "succeeded", results, text, answer, "")
+                _save_sample(task_pk, query_id, provider_name, "succeeded", results, text, answer, "", variant)
         except FatalProviderError as exc:
-            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code)
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code, variant)
         except Exception as exc:
             # RetryableProviderError 自带 code（timeout / no_search 等），保留具体原因。
             code = getattr(exc, "code", "") or "provider_failed"
-            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code)
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code, variant)
 
     async def run_provider(provider_name: str, items: list) -> None:
         """单个平台内部：按该平台配置的并发数跑完自己那批问题。"""
@@ -350,16 +362,27 @@ async def step_sampling(task_id: str, providers) -> None:
         db.close()
 
 
-def _save_sample(task_id, query_id, provider, status, results, text, answer, error_code) -> None:
+def _save_sample(task_id, query_id, provider, status, results, text, answer, error_code, variant=0) -> None:
     db = SessionLocal()
     try:
         row = (
             db.query(Sample)
-            .filter(Sample.task_id == task_id, Sample.query_id == query_id, Sample.provider == provider)
+            .filter(
+                Sample.task_id == task_id,
+                Sample.query_id == query_id,
+                Sample.provider == provider,
+                Sample.variant == variant,
+            )
             .first()
         )
         if not row:
-            row = Sample(task_id=task_id, query_id=query_id, provider=provider, status=status)
+            row = Sample(
+                task_id=task_id,
+                query_id=query_id,
+                provider=provider,
+                variant=variant,
+                status=status,
+            )
             db.add(row)
         row.status = status
         # 千问把搜索来源随答案一起返回，search() 为空，这里兜底取 answer.sources。

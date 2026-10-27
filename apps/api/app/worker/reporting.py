@@ -121,16 +121,31 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
 
 
 def _sample_overview(db, task: Task, valid: int) -> dict:
-    planned_queries = db.query(Query).filter(Query.query_set_id == task.query_set_id).count() if task.query_set_id else 0
+    """采样概况。计划条数 = 问题数 × 每题搜索词数 × 平台数。"""
+    planned_queries = 0
+    planned_variants = 0
+    if task.query_set_id:
+        rows = db.query(Query).filter(Query.query_set_id == task.query_set_id).all()
+        planned_queries = len(rows)
+        # 每题按自己的搜索词数算，兼容历史数据（单搜索词）。
+        planned_variants = sum(max(1, len(row.search_texts or [])) for row in rows)
     names = enabled_platform_names()
-    planned = planned_queries * len(names)
+    planned = planned_variants * len(names)
     by_provider = {}
     for name in names:
         by_provider[name] = (
             db.query(Sample).filter(Sample.task_id == task.id, Sample.provider == name, Sample.status == "succeeded").count()
         )
     insufficient = valid == 0 or any(count == 0 for count in by_provider.values()) or (planned and valid * 2 < planned)
-    return {"valid": valid, "planned": planned, "by_provider": by_provider, "insufficient": insufficient}
+    return {
+        "valid": valid,
+        "planned": planned,
+        "questions": planned_queries,
+        "variants_per_question": round(planned_variants / planned_queries, 2) if planned_queries else 0,
+        "platforms": len(names),
+        "by_provider": by_provider,
+        "insufficient": insufficient,
+    }
 
 
 def finish_report(db, task: Task, template: str, verified: list[str], baseline: Report | None = None) -> str:

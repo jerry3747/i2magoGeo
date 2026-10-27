@@ -140,6 +140,8 @@ class Query(Base):
     position: Mapped[int] = mapped_column(Integer, default=0)
     text: Mapped[str] = mapped_column(Text)
     search_text: Mapped[str] = mapped_column(Text)
+    # 同一问题的多种问法，逐条检索。第一条与 search_text 相同。
+    search_texts: Mapped[list] = mapped_column(JSONB, default=list)
     intent: Mapped[str] = mapped_column(String(32), default="")
     funnel_stage: Mapped[str] = mapped_column(String(32), default="")
     desired_mention_angle: Mapped[str] = mapped_column(Text, default="")
@@ -150,12 +152,14 @@ class Query(Base):
 
 class Sample(Base):
     __tablename__ = "samples"
-    __table_args__ = (UniqueConstraint("task_id", "query_id", "provider", name="uq_sample"),)
+    __table_args__ = (UniqueConstraint("task_id", "query_id", "provider", "variant", name="uq_sample"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id"), index=True)
     query_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("queries.id"))
     provider: Mapped[str] = mapped_column(String(16))
+    # 同一问题的第几个搜索词。0 表示搜索词1，以此类推。
+    variant: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16))
     search_raw: Mapped[list] = mapped_column(JSONB, default=list)
     answer_text: Mapped[str] = mapped_column(Text, default="")

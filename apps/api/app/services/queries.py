@@ -91,8 +91,107 @@ def _is_commerce(cluster: str, text: str) -> bool:
     return any(term in blob for term in _COMMERCE_TERMS)
 
 
+DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知")
+# 每个维度的最低条数。提示词里也有同样约束，这里做兜底校验。
+DIMENSION_FLOOR = {"购物推荐": 8, "场景方案": 8, "问题解决": 5, "品类认知": 3}
+SEARCH_VARIANTS = 3
+
+
+def _clean_terms(raw_terms, fallback: str, banned: list[str], leaked: list[str]) -> list[str]:
+    """取出一条问题的三个搜索词，过滤禁用词与重复，不足三个用问题本身补齐。"""
+    if isinstance(raw_terms, str):
+        raw_terms = [raw_terms]
+    terms: list[str] = []
+    seen: set[str] = set()
+    for value in raw_terms or []:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        hit = _banned_hit(text, banned)
+        if hit:
+            leaked.append(hit)
+            continue
+        key = normalize_query(text)
+        # 只做搜索词之间的去重。允许某个搜索词与问题本身相同——
+        # 用户给的示例里搜索词1 常常就是问题原句，这是正常的。
+        if key in seen:
+            continue
+        seen.add(key)
+        terms.append(search_text_for(text, limit=128))
+    while len(terms) < SEARCH_VARIANTS:
+        terms.append(search_text_for(fallback, limit=128))
+    return terms[:SEARCH_VARIANTS]
+
+
+def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[list[dict], list[str]]:
+    """解析四维度问题集，返回通过的问题与命中的禁用词。
+
+    每条形如 {question, dimension, search_terms[3]}。这里不复用旧的提问式校验：
+    新格式的问题标签是「军训降温」这类短语，不满足「完整问句」的长度与问号要求；
+    品类不升维的检查改为在问题与三个搜索词的合并文本上判断。
+    """
+    leaked: list[str] = []
+    seen: set[str] = set()
+    accepted: list[dict] = []
+    context = payload.get("brand_context") or {}
+    parent = str(context.get("parent_category") or "")
+    category = str(context.get("category") or "")
+    specific = [
+        name
+        for name in [category, *valid_category_aliases(category, parent, context.get("category_aliases") or [])]
+        if len(name) >= 2 and name != parent
+    ]
+    for item in payload.get("questions") or []:
+        question = str(item.get("question") or item.get("问题") or "").strip()
+        dimension = str(item.get("dimension") or item.get("分类") or "").strip()
+        if not question or dimension not in DIMENSIONS:
+            continue
+        hit = _banned_hit(question, banned)
+        if hit:
+            leaked.append(hit)
+            continue
+        terms = _clean_terms(item.get("search_terms") or item.get("搜索词"), question, banned, leaked)
+        blob = f"{question} {' '.join(terms)}"
+        has_specific = any(name in blob for name in specific)
+        # 不升维：除场景方案外都要出现具体品类叫法；场景方案若点了上位品类也要限定。
+        if specific:
+            if dimension != "场景方案" and not has_specific:
+                continue
+            if dimension == "场景方案" and parent and parent in blob and not has_specific:
+                continue
+        key = normalize_query(question)
+        if key in seen:
+            continue
+        seen.add(key)
+        accepted.append(
+            {
+                "cluster": dimension,
+                "text": question,
+                "search_text": terms[0],
+                "search_texts": terms,
+                "intent": dimension,
+                "funnel_stage": "",
+                "desired_mention_angle": "",
+                "proof_points": [],
+                "content_sources": [],
+                "platform_fit": [],
+            }
+        )
+        if len(accepted) >= target:
+            break
+    return accepted, leaked
+
+
+def dimension_counts(accepted: list[dict]) -> dict[str, int]:
+    counts = {name: 0 for name in DIMENSIONS}
+    for item in accepted:
+        if item["cluster"] in counts:
+            counts[item["cluster"]] += 1
+    return counts
+
+
 def accept_queries(payload: dict, banned: list[str]) -> tuple[list[dict], list[str]]:
-    """返回通过的问题，以及命中的禁用词。"""
+    """兼容旧格式（query_clusters）。保留给历史数据与再测路径。"""
     leaked: list[str] = []
     seen: set[str] = set()
     accepted: list[dict] = []
@@ -122,6 +221,7 @@ def accept_queries(payload: dict, banned: list[str]) -> tuple[list[dict], list[s
                     "cluster": name,
                     "text": text,
                     "search_text": search_text_for(text),
+                    "search_texts": [search_text_for(text)],
                     "intent": str(item.get("intent") or ""),
                     "funnel_stage": str(item.get("funnel_stage") or ""),
                     "desired_mention_angle": str(item.get("desired_mention_angle") or ""),
