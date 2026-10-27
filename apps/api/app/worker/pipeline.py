@@ -1,0 +1,524 @@
+"""检测任务状态机。工作器按当前状态推进，重复投递不覆盖已成功的采样。"""
+
+import asyncio
+import logging
+from datetime import timedelta
+from urllib.parse import urlparse
+
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import SessionLocal
+from app.models import Cognition, Mention, Query, QuerySet, Report, Sample, Subject, Task, utcnow
+from app.quota import settle
+from app.services.classify import classify_input, decide_intent
+from app.services.extract import extract_mentions_batch
+from app.services.parse_answer import is_refusal
+from app.services.queries import accept_queries, valid_category_aliases
+from app.worker.drafting import build_drafts
+from app.worker.fetch_site import fetch_site
+from app.worker.http_retry import FatalProviderError, with_retry
+from app.worker.llm import INTENT_SYSTEM, deepseek_json, load_query_prompt
+from app.worker.providers import default_providers
+from app.worker.reporting import finish_report
+
+logger = logging.getLogger("i2mago.worker")
+TERMINAL = {"completed", "partial", "failed", "cancelled"}
+AWAIT_HOURS = 24
+
+# 任务状态 → 工作步骤。用于失败时标注真正出错的那一步。
+STATUS_STEP = {
+    "queued": "running_intent",
+    "running_intent": "running_intent",
+    "running_cognition": "running_cognition",
+    "running_queries": "running_queries",
+    "running_sampling": "running_sampling",
+    "running_stats": "running_stats",
+    "running_report": "running_report",
+}
+
+
+class StepFailed(Exception):
+    def __init__(self, step: str, code: str):
+        self.step = step
+        self.code = code
+        super().__init__(code)
+
+
+async def run_task(task_id: str, providers=None, llm=None) -> None:
+    llm = llm or deepseek_json
+    providers = providers or default_providers()
+    for _ in range(8):
+        db = SessionLocal()
+        try:
+            task = db.get(Task, task_id)
+            if not task or task.status in TERMINAL or task.status == "awaiting_confirmation":
+                return
+            status = task.status
+        finally:
+            db.close()
+        # 当前状态对应的工作步骤。失败时要标在真正出错的那一步，
+        # 否则「意图识别」失败会被记成「多平台采样失败」。
+        step = STATUS_STEP.get(status, "running_intent")
+        try:
+            if status in {"queued", "running_intent"}:
+                await step_intent(task_id, llm)
+            elif status == "running_cognition":
+                await step_cognition(task_id, llm, providers)
+            elif status == "running_queries":
+                await step_queries(task_id, llm)
+            elif status == "running_sampling":
+                await step_sampling(task_id, providers)
+            elif status == "running_stats":
+                await step_stats(task_id, llm)
+            elif status == "running_report":
+                await step_report(task_id)
+            else:
+                return
+        except StepFailed as exc:
+            _fail(task_id, exc.step, exc.code)
+            return
+        except Exception as exc:
+            logger.exception("任务步骤失败 task=%s", task_id)
+            # 保留底层错误码（如 http_402 余额不足），界面才能说清楚原因。
+            code = getattr(exc, "code", "") or "step_failed"
+            _fail(task_id, step, code)
+            return
+
+
+async def run_draft(report_id: str) -> None:
+    db = SessionLocal()
+    try:
+        report = db.get(Report, report_id)
+        if not report:
+            return
+        task = db.get(Task, report.task_id)
+        if not task:
+            return
+        from app.models import Draft
+
+        if db.query(Draft).filter(Draft.report_id == report.id).count():
+            return
+        build_drafts(db, report, task.user_id)
+        db.commit()
+    finally:
+        db.close()
+
+
+def expire_confirmations() -> None:
+    db = SessionLocal()
+    try:
+        cutoff = utcnow() - timedelta(hours=AWAIT_HOURS)
+        rows = db.query(Task).filter(Task.status == "awaiting_confirmation", Task.created_at < cutoff).all()
+        for task in rows:
+            task.status = "cancelled"
+            task.finished_at = utcnow()
+            settle(db, task.user_id, task.id, "refund")
+        db.commit()
+    finally:
+        db.close()
+
+
+async def step_intent(task_id: str, llm) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        subject = db.get(Subject, task.subject_id)
+        task.status = "running_intent"
+        db.commit()
+        rule_type, _hint = classify_input(subject.input_text)
+        model = await llm(
+            INTENT_SYSTEM,
+            f"规则初判：{rule_type}\n用户输入：{subject.input_text}",
+        )
+        _rule, conflict, note = decide_intent(rule_type, model if isinstance(model, dict) else {"unavailable": True})
+        meta = dict(task.meta or {})
+        meta["intent_note"] = note
+        if conflict:
+            meta["conflict_reason"] = note
+            task.meta = meta
+            task.status = "awaiting_confirmation"
+        else:
+            task.meta = meta
+            task.status = "running_cognition"
+        db.commit()
+    finally:
+        db.close()
+
+
+async def step_cognition(task_id: str, llm, providers) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        subject = db.get(Subject, task.subject_id)
+        detected = subject.detected_type
+        official = subject.official_url or ""
+    finally:
+        db.close()
+    site = await fetch_site(official) if detected == "brand" and official else {"ok": False, "text": "", "pages": []}
+    snippets = await _public_snippets(subject_text(db_subject_text(task_id)), providers)
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        subject = db.get(Subject, task.subject_id)
+        model = await llm(
+            "只输出 JSON。提取 brand_names、company_names、product_names、exclusive_terms、category、parent_category、category_aliases、proof_points。"
+            "category 必须是功能已经分化的最具体品类，不要写成更宽的上位品类。例如「维达冰感湿巾」的 category 是「冰感湿巾」，parent_category 是「湿巾」。"
+            "具体品类不要放进 product_names 或 exclusive_terms。"
+            "category_aliases 只能是同一件东西的叫法，例如冰感湿巾的别名是凉感湿巾、降温湿巾、清凉湿巾。"
+            "便携、抽取、独立装只是包装；止汗、消毒、卸妆是另一种用途；冰巾和冰毛巾是另一种产品。这些都不要写入 category_aliases。"
+            "proof_points 只能来自用户材料和给出的网页摘录。信息不足时写入 assumptions，不要编造资质、销量和客户。",
+            _cognition_user(subject, site, snippets),
+        )
+        payload = _merge_cognition(subject, site, snippets, model if isinstance(model, dict) else {"unavailable": True})
+        if not (subject.input_text or site.get("text") or snippets):
+            raise StepFailed("running_cognition", "no_source_text")
+        subject.display_name = payload["display_name"][:200]
+        db.query(Cognition).filter(Cognition.task_id == task.id).delete()
+        db.add(Cognition(task_id=task.id, payload=payload))
+        task.status = "running_queries"
+        db.commit()
+    finally:
+        db.close()
+
+
+def db_subject_text(task_id: str) -> str:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        subject = db.get(Subject, task.subject_id)
+        return subject.input_text
+    finally:
+        db.close()
+
+
+def subject_text(value: str) -> str:
+    return value
+
+
+async def _public_snippets(text: str, providers) -> list[dict]:
+    """品类或品牌认知各平台一轮检索，不写入采样表。"""
+    snippets = []
+    for provider in providers:
+        try:
+            results = await with_retry(lambda provider=provider: provider.search(text[:128], text))
+        except Exception:
+            continue
+        for item in results[:3]:
+            if item.get("url") and item.get("snippet"):
+                snippets.append({"text": item["snippet"][:300], "url": item["url"], "verified": True})
+    return snippets
+
+
+async def step_queries(task_id: str, llm) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        if task.query_set_id:
+            task.status = "running_sampling"
+            db.commit()
+            return
+        cognition = db.query(Cognition).filter(Cognition.task_id == task.id).one()
+        payload = cognition.payload
+        subject_id = task.subject_id
+        banned = payload.get("banned") or []
+    finally:
+        db.close()
+    system = load_query_prompt()
+    target = get_settings().query_target
+    user = (
+        f"请生成 {target} 条无品牌问题。品牌名不要写进问题。"
+        "认知、选购、使用、排查类问题必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
+        + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions")})
+    )
+    raw = await llm(system, user)
+    if not isinstance(raw, dict) or raw.get("unavailable"):
+        raise StepFailed("running_queries", "missing_api_key")
+    accepted, _leaked = accept_queries(raw, banned)
+    rounds = 0
+    while len(accepted) < target and rounds < 2:
+        rounds += 1
+        extra = await llm(system, user + "\n已有问题不要重复，只补充不足的问句。\n" + "\n".join(item["text"] for item in accepted))
+        if isinstance(extra, dict) and not extra.get("unavailable"):
+            more, _leaked_more = accept_queries(extra, banned)
+            seen = {item["text"] for item in accepted}
+            for item in more:
+                if item["text"] not in seen:
+                    accepted.append(item)
+                    seen.add(item["text"])
+    # 模型可能多给，按目标截断，保证「问题数 × 平台数 = 采样条数」这个口径成立。
+    accepted = accepted[:target]
+    # 下限跟着目标走：目标调小到 12 时，不能再拿 20 这个硬门槛卡住。
+    # 目标是 40 时仍保留下限 20，避免模型只给出少量问题就进入采样。
+    minimum = min(20, get_settings().query_target)
+    if len(accepted) < minimum:
+        raise StepFailed("running_queries", "not_enough_queries")
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        query_set = QuerySet(subject_id=subject_id, version=1, source_json=raw if isinstance(raw, dict) else {})
+        db.add(query_set)
+        db.flush()
+        for index, item in enumerate(accepted[:40]):
+            db.add(
+                Query(
+                    query_set_id=query_set.id,
+                    cluster=item["cluster"],
+                    position=index,
+                    text=item["text"],
+                    search_text=item["search_text"],
+                    intent=item["intent"],
+                    funnel_stage=item["funnel_stage"],
+                    desired_mention_angle=item["desired_mention_angle"],
+                    proof_points=item["proof_points"],
+                    content_sources=item["content_sources"],
+                    platform_fit=item["platform_fit"],
+                )
+            )
+        task.query_set_id = query_set.id
+        task.status = "running_sampling"
+        db.commit()
+    finally:
+        db.close()
+
+
+async def step_sampling(task_id: str, providers) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        queries = db.query(Query).filter(Query.query_set_id == task.query_set_id).order_by(Query.position).all()
+        pending = []
+        for query in queries:
+            for provider in providers:
+                existing = (
+                    db.query(Sample)
+                    .filter(Sample.task_id == task.id, Sample.query_id == query.id, Sample.provider == provider.name)
+                    .first()
+                )
+                if existing and existing.status == "succeeded":
+                    continue
+                pending.append((query.id, query.text, query.search_text, provider.name))
+        task_pk = task.id
+    finally:
+        db.close()
+    provider_map = {provider.name: provider for provider in providers}
+    # 采样两层并发：
+    #   平台之间并行 —— 一个平台慢不拖累其他平台；
+    #   平台内部按关键词并发 —— 并发数取 .env 里该平台自己的 CONCURRENCY_<平台>。
+    settings = get_settings()
+    buckets: dict[str, list] = {}
+    for item in pending:
+        buckets.setdefault(item[3], []).append(item)
+
+    async def run_one(query_id, question, search_text, provider_name) -> None:
+        provider = provider_map[provider_name]
+        try:
+            results = await with_retry(lambda: provider.search(search_text, question))
+            answer = await with_retry(lambda: provider.answer(search_text, question, results))
+            text = (answer.get("text") or "").strip()
+            if is_refusal(text):
+                _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal")
+            else:
+                _save_sample(task_pk, query_id, provider_name, "succeeded", results, text, answer, "")
+        except FatalProviderError as exc:
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code)
+        except Exception as exc:
+            # RetryableProviderError 自带 code（timeout / no_search 等），保留具体原因。
+            code = getattr(exc, "code", "") or "provider_failed"
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code)
+
+    async def run_provider(provider_name: str, items: list) -> None:
+        """单个平台内部：按该平台配置的并发数跑完自己那批问题。"""
+        limit = settings.concurrency_for(provider_name)
+        gate = asyncio.Semaphore(limit)
+        logger.info("平台 %s 开始采样 %d 条，并发 %d", provider_name, len(items), limit)
+
+        async def worker(item) -> None:
+            async with gate:
+                await run_one(*item)
+
+        await asyncio.gather(*(worker(item) for item in items))
+        logger.info("平台 %s 采样完成 %d 条", provider_name, len(items))
+
+    await asyncio.gather(*(run_provider(name, items) for name, items in buckets.items()))
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        task.status = "running_stats"
+        db.commit()
+    finally:
+        db.close()
+
+
+def _save_sample(task_id, query_id, provider, status, results, text, answer, error_code) -> None:
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Sample)
+            .filter(Sample.task_id == task_id, Sample.query_id == query_id, Sample.provider == provider)
+            .first()
+        )
+        if not row:
+            row = Sample(task_id=task_id, query_id=query_id, provider=provider, status=status)
+            db.add(row)
+        row.status = status
+        # 千问把搜索来源随答案一起返回，search() 为空，这里兜底取 answer.sources。
+        row.search_raw = results or (answer or {}).get("sources") or []
+        row.answer_text = text or ""
+        row.citations = (answer or {}).get("citations") or []
+        row.provider_request_id = str((answer or {}).get("request_id") or "")[:128]
+        row.error_code = error_code or ""
+        db.commit()
+    finally:
+        db.close()
+
+
+async def step_stats(task_id: str, llm) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        cognition = _cognition_for(db, task)
+        payload = cognition.payload if cognition else {}
+        targets = payload.get("target_aliases") or []
+        category = payload.get("category") or ""
+        category_aliases = payload.get("category_aliases") or []
+        samples = db.query(Sample).filter(Sample.task_id == task.id, Sample.status == "succeeded").all()
+        sample_ids = [sample.id for sample in samples]
+        if sample_ids:
+            db.query(Mention).filter(Mention.sample_id.in_(sample_ids)).delete(synchronize_session=False)
+        # 所有答案一次性交给内部模型。DeepSeek 上下文足够大（百万级），
+        # 160 条答案一次传完没问题，比逐条调用快一到两个数量级。
+        answers = [sample.answer_text or "" for sample in samples]
+        results = await extract_mentions_batch(llm, answers, targets, category, category_aliases)
+        if results is None:
+            # 内部模型不可用就无法做统计，这一步失败并可重试。
+            raise StepFailed("running_stats", "stats_llm_unavailable")
+        for sample, mentions in zip(samples, results):
+            for item in mentions:
+                db.add(
+                    Mention(
+                        sample_id=sample.id,
+                        brand_name=item["brand_name"][:200],
+                        is_target=item["is_target"],
+                        rank=item["rank"],
+                        category_hit=item["category_hit"],
+                        excerpt=item["excerpt"],
+                        reason=item["reason"],
+                    )
+                )
+        task.status = "running_report"
+        db.commit()
+    finally:
+        db.close()
+
+
+async def step_report(task_id: str) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        if db.query(Report).filter(Report.task_id == task.id).first():
+            return
+        cognition = _cognition_for(db, task)
+        payload = cognition.payload if cognition else {}
+        subject = db.get(Subject, task.subject_id)
+        template = "brand" if subject.detected_type == "brand" else "category"
+        baseline = None
+        if task.kind == "retest" and task.baseline_task_id:
+            baseline_task = db.get(Task, task.baseline_task_id)
+            if not baseline_task or baseline_task.query_set_id != task.query_set_id:
+                raise StepFailed("running_report", "query_set_mismatch")
+            baseline = db.query(Report).filter(Report.task_id == baseline_task.id).first()
+            template = "brand" if subject.detected_type == "brand" else "category"
+        verified = [item.get("text") for item in payload.get("evidence") or [] if item.get("verified") and item.get("text")]
+        status = finish_report(db, task, template, verified, baseline)
+        if status != "failed":
+            task.finished_at = utcnow()
+        db.commit()
+    finally:
+        db.close()
+
+
+def _cognition_for(db: Session, task: Task) -> Cognition | None:
+    source_id = task.baseline_task_id or task.id
+    if task.kind == "retest" and task.baseline_task_id:
+        source_id = task.baseline_task_id
+    return db.query(Cognition).filter(Cognition.task_id == source_id).first()
+
+
+def _fail(task_id: str, step: str, code: str) -> None:
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        if not task or task.status in TERMINAL:
+            return
+        task.status = "failed"
+        # 步骤未知时标成意图识别，而不是一律记成多平台采样。
+        task.error_code = step if step in set(STATUS_STEP.values()) else "running_intent"
+        meta = dict(task.meta or {})
+        meta["error_detail"] = code
+        task.meta = meta
+        task.finished_at = utcnow()
+        settle(db, task.user_id, task.id, "refund")
+        db.commit()
+    finally:
+        db.close()
+
+
+def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: dict) -> dict:
+    context = {}
+    if isinstance(model, dict):
+        # 认知模型有时把字段放在 brand_context 里，有时直接放在顶层。
+        context = model.get("brand_context") or model
+    names = []
+    for key in ("brand_names", "company_names", "product_names", "exclusive_terms"):
+        for item in context.get(key) or []:
+            if item and item not in names:
+                names.append(str(item))
+    category = str(context.get("category") or "")
+    if subject.detected_type == "brand":
+        host = urlparse(subject.official_url or subject.input_text).netloc
+        label = host.replace("www.", "").split(".")[0]
+        if label and label not in names:
+            names.insert(0, label)
+        display = (context.get("brand_names") or [label or subject.input_text])[0]
+        targets = list(context.get("brand_names") or ([label] if label else []))
+    else:
+        display = category or subject.input_text
+        category = category or subject.input_text
+        targets = []
+        names = [name for name in names if name != category]
+    aliases = valid_category_aliases(category, str(context.get("parent_category") or ""), context.get("category_aliases") or [])
+    # 具体品类要写进问题，不能因为出现在产品名里就被禁用。
+    names = [name for name in names if name not in {category, *aliases}]
+    evidence = []
+    if site.get("text"):
+        evidence.append({"text": site["text"][:500], "url": subject.official_url, "verified": True})
+    evidence.extend(snippets)
+    assumptions = list(model.get("assumptions") or []) if isinstance(model, dict) else []
+    if model.get("unavailable"):
+        assumptions.append("意图或认知模型不可用，仅保留用户输入和抓取到的原文")
+    if subject.detected_type == "brand" and not site.get("ok"):
+        assumptions.append("官网未能读取，认知不把缺失页面写成事实")
+    return {
+        "display_name": str(display)[:200],
+        "input_text": subject.input_text,
+        "category": category,
+        "parent_category": str(context.get("parent_category") or ""),
+        "category_aliases": aliases,
+        "aliases": names,
+        "target_aliases": [str(item) for item in targets],
+        "banned": names,
+        "evidence": evidence,
+        "assumptions": assumptions,
+    }
+
+
+def _cognition_user(subject: Subject, site: dict, snippets: list[dict]) -> str:
+    return "\n".join(
+        [
+            f"类型：{subject.detected_type}",
+            f"用户输入：{subject.input_text}",
+            f"官网摘录：{(site.get('text') or '')[:3000]}",
+            "公开检索摘录：" + "\n".join(f"{item.get('url')} {item.get('text')}" for item in snippets[:8]),
+        ]
+    )

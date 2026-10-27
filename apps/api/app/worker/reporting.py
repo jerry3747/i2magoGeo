@@ -1,0 +1,204 @@
+"""按模板写报告。指标的分子分母与报告规格一致。"""
+
+from app.config import get_settings
+from app.models import Mention, Query, QuerySet, Report, Sample, Task, utcnow
+from app.quota import settle
+from app.services.metrics import brand_metrics, category_metrics, delta_points
+
+
+def enabled_platform_names() -> list[str]:
+    """本次启用的平台。关掉的平台不计入「样本不足」判定。"""
+    return get_settings().platform_names
+
+
+def _valid_samples(db, task: Task) -> list[dict]:
+    rows = (
+        db.query(Sample, Query)
+        .join(Query, Query.id == Sample.query_id)
+        .filter(Sample.task_id == task.id, Sample.status == "succeeded")
+        .all()
+    )
+    samples = []
+    for sample, query in rows:
+        mentions = db.query(Mention).filter(Mention.sample_id == sample.id).all()
+        category_hit = any(item.category_hit for item in mentions) if mentions else False
+        reason = next((item.reason for item in mentions if item.reason), "")
+        samples.append(
+            {
+                "id": str(sample.id),
+                "provider": sample.provider,
+                "cluster": query.cluster,
+                "intent": query.intent,
+                "funnel_stage": query.funnel_stage,
+                "question": query.text,
+                "angle": query.desired_mention_angle,
+                "proofs": query.proof_points or [],
+                "sources": query.content_sources or [],
+                "citations": sample.citations or [],
+                "category_hit": category_hit,
+                "reason": reason,
+                "mentions": [
+                    {"brand_name": item.brand_name, "is_target": item.is_target, "rank": item.rank, "excerpt": item.excerpt}
+                    for item in mentions
+                ],
+            }
+        )
+    return samples
+
+
+def _slices(samples: list[dict], template: str) -> dict:
+    metric = brand_metrics if template == "brand" else category_metrics
+
+    def pack(key: str) -> list[dict]:
+        values = []
+        seen = []
+        for sample in samples:
+            if sample.get(key) and sample[key] not in seen:
+                seen.append(sample[key])
+        for value in seen:
+            group = [sample for sample in samples if sample.get(key) == value]
+            item = {"name": value, "metrics": metric(group)}
+            if key == "cluster" and group:
+                item["angle"] = group[0].get("angle") or ""
+                item["sources"] = group[0].get("sources") or []
+                item["proofs"] = group[0].get("proofs") or []
+            values.append(item)
+        return values
+
+    return {"providers": pack("provider"), "clusters": pack("cluster"), "intents": pack("intent"), "stages": pack("funnel_stage")}
+
+
+def _evidence(samples: list[dict], template: str) -> list[dict]:
+    def mentioned(sample: dict) -> bool:
+        return any(item.get("is_target") for item in sample["mentions"])
+
+    ordered = sorted(samples, key=lambda sample: (mentioned(sample) if template == "brand" else sample.get("category_hit"), sample["provider"]))
+    items = []
+    for sample in ordered[:12]:
+        excerpt = ""
+        for mention in sample["mentions"]:
+            if mention.get("excerpt"):
+                excerpt = mention["excerpt"]
+                break
+        items.append(
+            {
+                "question": sample["question"],
+                "provider": sample["provider"],
+                "excerpt": excerpt,
+                "citations": sample["citations"],
+                "category_hit": sample["category_hit"],
+                "reason": sample["reason"],
+            }
+        )
+    return items
+
+
+def _advice(slices: dict, verified: list[str]) -> list[dict]:
+    verified_set = {item for item in verified if item}
+    clusters = slices.get("clusters") or []
+
+    def rate(item: dict) -> float:
+        metrics = item["metrics"]
+        box = metrics.get("brand_mention") or metrics.get("category_mention") or {}
+        if not box or not box.get("den"):
+            return 1
+        return box["num"] / box["den"]
+
+    advice = []
+    for item in sorted(clusters, key=rate):
+        if len(advice) >= 8:
+            break
+        proofs = [proof for proof in item.get("proofs") or [] if proof in verified_set]
+        sources = "、".join(item.get("sources") or []) or "测评、问答和官网说明"
+        if proofs:
+            text = f"「{item['name']}」的提及偏低。可以按「{item.get('angle') or '可核实的使用场景'}」来写，并引用已核实事实：{'；'.join(proofs)}。这类问题常见的内容源是{sources}。"
+            needs = False
+        else:
+            text = f"「{item['name']}」缺少可引用的已核实证据。需要补充证据后再写，不要补造参数、资质或销量。"
+            needs = True
+        advice.append({"cluster": item["name"], "text": text, "needs_evidence": needs})
+    return advice
+
+
+def _sample_overview(db, task: Task, valid: int) -> dict:
+    planned_queries = db.query(Query).filter(Query.query_set_id == task.query_set_id).count() if task.query_set_id else 0
+    names = enabled_platform_names()
+    planned = planned_queries * len(names)
+    by_provider = {}
+    for name in names:
+        by_provider[name] = (
+            db.query(Sample).filter(Sample.task_id == task.id, Sample.provider == name, Sample.status == "succeeded").count()
+        )
+    insufficient = valid == 0 or any(count == 0 for count in by_provider.values()) or (planned and valid * 2 < planned)
+    return {"valid": valid, "planned": planned, "by_provider": by_provider, "insufficient": insufficient}
+
+
+def finish_report(db, task: Task, template: str, verified: list[str], baseline: Report | None = None) -> str:
+    samples = _valid_samples(db, task)
+    overview = _sample_overview(db, task, len(samples))
+    if not samples:
+        task.status = "failed"
+        task.error_code = "running_sampling"
+        task.finished_at = utcnow()
+        return "failed"
+    metrics = brand_metrics(samples) if template == "brand" else category_metrics(samples)
+    slices = _slices(samples, template)
+    summary = {
+        "sample": overview,
+        "metrics": metrics,
+        "slices": slices,
+        "evidence": _evidence(samples, template),
+        "query_set_version": _version(db, task),
+    }
+    if baseline and baseline.summary:
+        summary["compare"] = _compare(baseline, summary, samples)
+    report = Report(
+        task_id=task.id,
+        template="compare" if baseline else template,
+        baseline_report_id=baseline.id if baseline else None,
+        summary=summary,
+        advice=_advice(slices, verified),
+    )
+    db.add(report)
+    all_providers = all(overview["by_provider"][name] > 0 for name in overview["by_provider"])
+    half = overview["planned"] == 0 or overview["valid"] * 2 >= overview["planned"]
+    task.status = "completed" if all_providers and half else "partial"
+    task.finished_at = utcnow()
+    settle(db, task.user_id, task.id, "consume")
+    return task.status
+
+
+def _version(db, task: Task) -> int:
+    row = db.get(QuerySet, task.query_set_id) if task.query_set_id else None
+    return row.version if row else 0
+
+
+def _compare(baseline: Report, current: dict, samples: list[dict]) -> dict:
+    base_metrics = (baseline.summary or {}).get("metrics") or {}
+    current_metrics = current["metrics"]
+    keys = [key for key in current_metrics if isinstance(current_metrics.get(key), dict) and "num" in (current_metrics.get(key) or {})]
+    metrics = {}
+    for key in keys:
+        metrics[key] = {
+            "baseline": base_metrics.get(key),
+            "retest": current_metrics.get(key),
+            "delta": delta_points(base_metrics.get(key), current_metrics.get(key)),
+        }
+    base_evidence = {(item.get("question"), item.get("provider")): item for item in (baseline.summary or {}).get("evidence") or []}
+    pairs = []
+    for sample in samples[:12]:
+        previous = base_evidence.get((sample["question"], sample["provider"]))
+        excerpt = ""
+        for mention in sample["mentions"]:
+            if mention.get("excerpt"):
+                excerpt = mention["excerpt"]
+                break
+        pairs.append(
+            {
+                "question": sample["question"],
+                "provider": sample["provider"],
+                "baseline_excerpt": (previous or {}).get("excerpt") or "",
+                "retest_excerpt": excerpt,
+            }
+        )
+    return {"baseline_report_id": str(baseline.id), "metrics": metrics, "evidence_pairs": pairs}

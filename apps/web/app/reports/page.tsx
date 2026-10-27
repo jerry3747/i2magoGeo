@@ -1,0 +1,230 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { api, points } from "../../lib/api";
+
+type Item = {
+  task_id: string;
+  report_id: string | null;
+  created_at: string;
+  display_name: string;
+  detected_type: string;
+  template: string;
+  status: string;
+  core_metric: number | null;
+  can_retest: boolean;
+};
+
+const TYPE: Record<string, string> = {
+  brand: "品牌",
+  category: "品类",
+  compare: "对比",
+  baseline: "检测",
+  retest: "再测",
+};
+
+const STATUS: Record<string, { text: string; cls: string }> = {
+  completed: { text: "已完成", cls: "brand" },
+  partial: { text: "部分完成", cls: "warn" },
+  failed: { text: "失败", cls: "danger" },
+  cancelled: { text: "已取消", cls: "" },
+  awaiting_confirmation: { text: "待确认", cls: "warn" },
+};
+
+function statusOf(status: string) {
+  if (STATUS[status]) return STATUS[status];
+  return { text: "进行中", cls: "brand live" };
+}
+
+function formatTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const FILTERS = [
+  { key: "", label: "全部" },
+  { key: "brand", label: "品牌" },
+  { key: "category", label: "品类" },
+  { key: "compare", label: "对比" },
+];
+
+export default function ReportsPage() {
+  const [items, setItems] = useState<Item[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState("");
+
+  useEffect(() => {
+    api<{ items: Item[] }>("/api/reports")
+      .then((data) => setItems(data.items))
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const shown = filter
+    ? items.filter((item) =>
+        filter === "compare"
+          ? item.template === "compare" || item.detected_type === "compare"
+          : item.template !== "compare" && item.detected_type === filter
+      )
+    : items;
+
+  return (
+    <>
+      <div className="list-head rise rise-1">
+        <div>
+          <p className="kicker">Reports</p>
+          <h1 style={{ marginBottom: 8 }}>历史报告</h1>
+          <p className="lede" style={{ marginBottom: 0 }}>
+            每次检测都会留下问题集版本与样本概况。基线报告可以发起再测，对比报告不再作为基线。
+          </p>
+        </div>
+        <Link className="button ghost" href="/">
+          新建检测
+        </Link>
+      </div>
+
+      {!!items.length && (
+        <div className="filters rise rise-2" style={{ marginBottom: 20 }}>
+          {FILTERS.map((item) => {
+            const count = item.key
+              ? items.filter((row) =>
+                  item.key === "compare"
+                    ? row.template === "compare" || row.detected_type === "compare"
+                    : row.template !== "compare" && row.detected_type === item.key
+                ).length
+              : items.length;
+            return (
+              <button
+                key={item.key || "all"}
+                className={filter === item.key ? "chip on" : "chip"}
+                onClick={() => setFilter(item.key)}
+              >
+                {item.label} {count > 0 && <span className="mono" style={{ opacity: 0.6 }}>{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {error && <p className="hint">{error}</p>}
+
+      {loading && (
+        <div className="loading">正在读取历史报告</div>
+      )}
+
+      {!loading && !items.length && !error && (
+        <div className="empty rise">
+          <span className="empty-mark">0</span>
+          <strong>还没有检测</strong>
+          <span style={{ fontSize: 13.5, maxWidth: "42ch" }}>
+            回到首页输入一个官网链接或品类名称，第一份报告大约需要几分钟。
+          </span>
+          <Link className="button ghost sm" href="/" style={{ marginTop: 8 }}>
+            去首页开始
+          </Link>
+        </div>
+      )}
+
+      {!loading && !!items.length && !shown.length && (
+        <div className="empty">
+          <span className="empty-mark">—</span>
+          <strong>这个筛选下没有报告</strong>
+          <button className="quiet" onClick={() => setFilter("")}>
+            清除筛选
+          </button>
+        </div>
+      )}
+
+      {!!shown.length && (
+        <div className="table-wrap rise rise-3">
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>主体</th>
+                <th>类型</th>
+                <th>状态</th>
+                <th className="num">核心指标</th>
+                <th style={{ width: 130 }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((item) => {
+                const state = statusOf(item.status);
+                const isCompare = item.template === "compare" || item.detected_type === "compare";
+                return (
+                  <tr key={item.task_id}>
+                    <td className="mono" style={{ color: "var(--ink-3)", fontSize: 12.5, whiteSpace: "nowrap" }}>
+                      {formatTime(item.created_at)}
+                    </td>
+                    <td>
+                      <span style={{ fontWeight: 550 }}>{item.display_name}</span>
+                    </td>
+                    <td>
+                      <span className={isCompare ? "badge brand" : "badge"}>
+                        {TYPE[item.template] || TYPE[item.detected_type] || "—"}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`badge ${state.cls}`}>{state.text}</span>
+                    </td>
+                    <td className="num">
+                      {item.core_metric === null ? (
+                        <span style={{ color: "var(--ink-4)" }}>—</span>
+                      ) : isCompare ? (
+                        <span className={`delta ${item.core_metric >= 0 ? "up" : "down"}`}>
+                          {item.core_metric > 0 ? "↑ " : item.core_metric < 0 ? "↓ " : ""}
+                          {points(item.core_metric)} pt
+                        </span>
+                      ) : (
+                        `${(item.core_metric * 100).toFixed(1)}%`
+                      )}
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+                        {item.report_id ? (
+                          <Link className="list-link" href={`/reports/${item.report_id}`}>
+                            查看
+                          </Link>
+                        ) : (
+                          <Link className="list-link" href={`/detect/${item.task_id}`}>
+                            进度
+                          </Link>
+                        )}
+                        {item.report_id && (
+                          <Link
+                            className="list-link"
+                            href={`/detect/${item.task_id}`}
+                            title="查看这次检测的完整工作流"
+                          >
+                            工作流
+                          </Link>
+                        )}
+                        {item.can_retest && item.report_id && (
+                          <Link
+                            href={`/reports/${item.report_id}/retest`}
+                            style={{ color: "var(--brand)", fontSize: 12.5 }}
+                          >
+                            再测
+                          </Link>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
