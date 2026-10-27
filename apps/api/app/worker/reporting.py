@@ -119,53 +119,83 @@ DEFAULT_ADVICE = {
 
 
 def _advice(slices: dict, verified: list[str]) -> list[dict]:
+    """只针对真实缺口写建议。维度达标就不写，全部达标只给整体结论。
+
+    判定基准：维度的目标提及率不低于 BENCH_MARK，且该维度有一定样本量。
+    低于基准才给建议，并写明离基准还差几条答案、以及 Top1/Top3 的实际命中。
+    """
     verified_set = {item for item in verified if item}
     clusters = slices.get("clusters") or []
-    evidence_note = (
-        f"已核实事实可引用：{'；'.join(list(verified_set)[:3])}。"
-        if verified_set
-        else "当前没有已核实的资质、参数或检测证据，补充证据前不要写具体数字。"
-    )
+    BENCH_MARK = 0.6
+    MIN_DEN = 6
 
-    def rate(item: dict) -> float:
-        metrics = item["metrics"]
-        # 优先看检测对象本身：品类检测里输入可能带品牌，这时竞品的提及率不能代表我们。
-        box = (
+    def box_of(metrics: dict) -> dict:
+        # 优先看检测对象本身；没有目标就看品类提及率。
+        return (
             metrics.get("target_mention")
             or metrics.get("brand_mention")
             or metrics.get("category_mention")
             or {}
         )
-        if not box or not box.get("den"):
-            return 1
-        return box["num"] / box["den"]
 
-    advice = []
-    for item in sorted(clusters, key=rate):
-        if len(advice) >= 8:
-            break
+    rows = []
+    for item in clusters:
         metrics = item["metrics"]
-        box = (
-            metrics.get("target_mention")
-            or metrics.get("brand_mention")
-            or metrics.get("category_mention")
-            or {}
+        box = box_of(metrics)
+        den = box.get("den", 0)
+        num = box.get("num", 0)
+        if not den or den < MIN_DEN:
+            continue
+        rows.append({
+            "name": item["name"],
+            "rate": num / den,
+            "num": num,
+            "den": den,
+            "top1": (metrics.get("top1") or {}).get("num", 0),
+            "top3": (metrics.get("top3") or {}).get("num", 0),
+            "metrics": metrics,
+        })
+    rows.sort(key=lambda r: r["rate"])
+
+    advice: list[dict] = []
+    for row in rows:
+        if row["rate"] >= BENCH_MARK:
+            continue
+        gap = max(1, round((BENCH_MARK - row["rate"]) * row["den"]))
+        label = "目标提及" if row["metrics"].get("target_mention") else "提及"
+        copy = DIMENSION_ADVICE.get(row["name"], DEFAULT_ADVICE)
+        head = (
+            f"「{row['name']}」{label} {row['num']}/{row['den']}（{row['rate'] * 100:.0f}%），"
+            f"离基准 60% 还差约 {gap} 条答案"
         )
-        num, den = box.get("num", 0), box.get("den", 0)
-        # top1/top3 已经是检测对象自己的位次，直接用。
-        top1 = (metrics.get("top1") or {}).get("num", 0)
-        top3 = (metrics.get("top3") or {}).get("num", 0)
-        label = "目标提及" if metrics.get("target_mention") else "提及"
-        copy = DIMENSION_ADVICE.get(item["name"], DEFAULT_ADVICE)
-        head = f"「{item['name']}」{label} {num}/{den}" if den else f"「{item['name']}」没有有效样本"
-        if den:
-            head += f"（{num * 100 // den}%），Top1 命中 {top1} 次、Top3 命中 {top3} 次"
-        text = f"{head}。{copy['cause']}{copy['action']}{evidence_note}"
+        text = (
+            f"{head}。Top1 命中 {row['top1']} 次、Top3 命中 {row['top3']} 次。"
+            f"{copy['cause']}{copy['action']}"
+        )
+        if verified_set:
+            text += f"可引用的已核实事实：{'；'.join(list(verified_set)[:3])}。"
         advice.append(
             {
-                "cluster": item["name"],
+                "cluster": row["name"],
                 "text": text,
                 "needs_evidence": not verified_set,
+            }
+        )
+
+    if not advice:
+        # 都达标了就不硬凑。给一句整体结论，让用户清楚现在不用做什么。
+        best = max(rows, key=lambda r: r["rate"], default=None)
+        names = "、".join(f"「{r['name']}」{r['rate'] * 100:.0f}%" for r in rows) if rows else "—"
+        advice.append(
+            {
+                "cluster": "整体",
+                "text": (
+                    f"各维度目标提及率均已达 60% 以上（{names}），当前没有明显短板。"
+                    + (f"其中「{best['name']}」{best['rate'] * 100:.0f}% 最稳。" if best else "")
+                    + "建议先观察一段，再决定是否加投内容，不要为了凑建议而盲目产内容。"
+                ),
+                "needs_evidence": False,
+                "no_action_needed": True,
             }
         )
     return advice

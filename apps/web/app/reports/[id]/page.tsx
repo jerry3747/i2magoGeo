@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import React from "react";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { api, percent, points } from "../../../lib/api";
@@ -52,6 +53,18 @@ const NAMES: Record<string, string> = {
   ordered_ratio: "有序推荐占比",
   brand_presence: "品牌出现率",
   category_mention: "品类提及率",
+};
+
+// 每个指标的计算口径，悬停提示用。
+const FORMULA: Record<string, string> = {
+  target_mention: "检测对象被提及的答案数 ÷ 有效答案数。分母是全部有效答案，不只算了前三。",
+  brand_mention: "目标品牌被提及的答案数 ÷ 有效答案数。",
+  brand_presence: "至少出现一个品牌的答案数 ÷ 有效答案数，不区分是哪一个品牌。",
+  category_mention: "答案正文出现品类或其同义叫法的答案数 ÷ 有效答案数。含同义叫法与带修饰语的写法。",
+  top1: "检测对象在有序推荐里排第一的答案数 ÷ 有效答案数。只有明确排序才记位次。",
+  top2: "检测对象在有序推荐里排第二的答案数 ÷ 有效答案数。",
+  top3: "检测对象在有序推荐里排第三的答案数 ÷ 有效答案数。",
+  ordered_ratio: "存在可解析推荐顺序的答案数 ÷ 有效答案数。散文里提到品牌但没排序的不算。",
 };
 
 const PLATFORM: Record<string, string> = {
@@ -186,6 +199,9 @@ export default function ReportPage() {
           <button className="ghost" onClick={drafts} disabled={drafting}>
             {drafting ? "正在排队" : "生成内容草稿"}
           </button>
+          <button className="ghost" onClick={() => window.print()}>
+            下载 PDF
+          </button>
         </div>
         {error && <p className="hint">{error}</p>}
       </header>
@@ -260,7 +276,7 @@ export default function ReportPage() {
                       {topName}
                     </em>
                   )}
-                  <em className="frac">
+                  <em className="frac" title={FORMULA[key]}>
                     {box ? `${box.num} / ${box.den}` : "分母为 0"}
                   </em>
                   <div className="bar">
@@ -277,24 +293,43 @@ export default function ReportPage() {
       {!!report.summary.slices.providers?.length && (
         <section className="reveal">
           <h2>平台拆分</h2>
-          <div className="panel" style={{ marginTop: 0, padding: "16px 10px" }}>
+          <div className="panel" style={{ marginTop: 0, padding: "16px 16px" }}>
             <div className="provider-list">
               {report.summary.slices.providers.map((item, index) => {
-                const key = isBrand ? "brand_mention" : "category_mention";
-                const box = item.metrics[key];
-                const value = ratio(box);
+                const m = item.metrics as Record<string, unknown>;
+                const target = (m.target_mention || m.brand_mention) as Box | undefined;
+                const presence = (m.brand_presence || m.category_mention) as Box | undefined;
+                const tops = ["top1", "top2", "top3"].map((k) => m[k] as Box | undefined);
+                const topRows = ((m.ranking || []) as Array<Record<string, unknown>>).slice(0, 3);
                 const label = PLATFORM[item.name] || item.name;
+                const main = target ?? presence;
                 return (
-                  <div className="provider-row" key={item.name}>
+                  <div className="provider-row provider-row-detail" key={item.name}>
                     <span className="name">{label}</span>
                     <span className="track">
                       <i
-                        style={{ width: `${value * 100}%`, ["--d" as string]: `${index * 90}ms` }}
+                        style={{ width: `${ratio(main) * 100}%`, ["--d" as string]: `${index * 90}ms` }}
                       />
                     </span>
                     <span className="val">
-                      {box ? percent(box) : <span style={{ color: "var(--warn)", fontSize: 11.5 }}>样本不足</span>}
+                      {main ? percent(main) : <span style={{ color: "var(--warn)", fontSize: 11.5 }}>样本不足</span>}
                     </span>
+                    <div className="provider-detail">
+                      <span className="mono">
+                        {tops
+                          .map((box, i) => `T${i + 1} ${box ? String(box.num) : "0"}`)
+                          .join(" · ")}
+                      </span>
+                      {!!topRows.length && (
+                        <span>
+                          前3：{topRows.map((row) => (
+                            <span key={String(row.brand)}>
+                              {Boolean(row.is_target) ? <b>{String(row.brand)}</b> : String(row.brand)}
+                            </span>
+                          )).reduce((acc: React.ReactNode[], x, i) => (i ? [...acc, "、", x] : [x]), [])}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -452,87 +487,43 @@ export default function ReportPage() {
         </section>
       )}
 
-      {/* 证据 */}
-      <section className="reveal">
-        <h2>{isCompare ? "基线 / 再测对照" : "答案证据"}</h2>
-
-        {isCompare ? (
-          <>
-            {!visiblePairs.length && (
-              <div className="empty">
-                <span className="empty-mark">—</span>
-                <strong>没有可对照的摘录</strong>
-                <span style={{ fontSize: 13 }}>两侧都缺少有效答案原文。</span>
-              </div>
-            )}
-            {visiblePairs.map((item, index) => (
-              <article className="evidence-card" key={`${index}-${item.question}`}>
-                <p className="q">
-                  <span className="badge">{PLATFORM[item.provider] || item.provider}</span>
-                  <span>{item.question}</span>
+      {isCompare && (
+        <section className="reveal">
+          <h2>基线 / 再测对照</h2>
+          {!visiblePairs.length && (
+            <div className="empty">
+              <span className="empty-mark">—</span>
+              <strong>没有可对照的摘录</strong>
+              <span style={{ fontSize: 13 }}>两侧都缺少有效答案原文。</span>
+            </div>
+          )}
+          {visiblePairs.map((item, index) => (
+            <article className="evidence-card" key={`${index}-${item.question}`}>
+              <p className="q">
+                <span className="badge">{PLATFORM[item.provider] || item.provider}</span>
+                <span>{item.question}</span>
+              </p>
+              <div style={{ display: "grid", gap: 8 }}>
+                <p className={item.baseline_excerpt ? "a" : "a none"}>
+                  <span style={{ color: "var(--ink-4)", fontSize: 11, letterSpacing: "0.1em" }}>基线</span>
+                  {"\n"}
+                  {item.baseline_excerpt || "无有效答案"}
                 </p>
-                <div style={{ display: "grid", gap: 8 }}>
-                  <p className={item.baseline_excerpt ? "a" : "a none"}>
-                    <span style={{ color: "var(--ink-4)", fontSize: 11, letterSpacing: "0.1em" }}>基线</span>
-                    {"\n"}
-                    {item.baseline_excerpt || "无有效答案"}
-                  </p>
-                  <p className={item.retest_excerpt ? "a" : "a none"}>
-                    <span style={{ color: "var(--brand)", fontSize: 11, letterSpacing: "0.1em" }}>再测</span>
-                    {"\n"}
-                    {item.retest_excerpt || "无有效答案"}
-                  </p>
-                </div>
-              </article>
-            ))}
-          </>
-        ) : (
-          <>
-            {!evidence.length && (
-              <div className="empty">
-                <span className="empty-mark">—</span>
-                <strong>本次没有有效答案</strong>
-                <span style={{ fontSize: 13 }}>可以回到进度页重试失败的步骤。</span>
-              </div>
-            )}
-            {visibleEvidence.map((item, index) => (
-              <article className="evidence-card" key={`${index}-${item.question}`}>
-                <p className="q">
-                  <span className="badge">{PLATFORM[item.provider] || item.provider}</span>
-                  <span>{item.question}</span>
+                <p className={item.retest_excerpt ? "a" : "a none"}>
+                  <span style={{ color: "var(--brand)", fontSize: 11, letterSpacing: "0.1em" }}>再测</span>
+                  {"\n"}
+                  {item.retest_excerpt || "无有效答案"}
                 </p>
-                <p className={item.excerpt ? "a" : "a none"}>{item.excerpt || "无摘录"}</p>
-                {item.reason && (
-                  <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--ink-4)" }}>
-                    判定理由：{item.reason}
-                  </p>
-                )}
-                {!!item.citations?.length && (
-                  <div className="cites">
-                    {item.citations.slice(0, 5).map((cite, citeIndex) => (
-                      <a
-                        key={`${citeIndex}-${cite.url || cite.title}`}
-                        href={cite.url || undefined}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={cite.title || cite.url}
-                      >
-                        {cite.title || cite.url || "无标题"}
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))}
-          </>
-        )}
-
-        {((isCompare && pairs.length > 3) || (!isCompare && evidence.length > 4)) && (
-          <button className="quiet" onClick={() => setShowAllEvidence((value) => !value)}>
-            {showAllEvidence ? "收起" : `展开全部 ${isCompare ? pairs.length : evidence.length} 条`}
-          </button>
-        )}
-      </section>
+              </div>
+            </article>
+          ))}
+          {pairs.length > 3 && (
+            <button className="quiet" onClick={() => setShowAllEvidence((value) => !value)}>
+              {showAllEvidence ? "收起" : `展开全部 ${pairs.length} 条`}
+            </button>
+          )}
+        </section>
+      )}
 
       <footer className="foot">
         <span>
