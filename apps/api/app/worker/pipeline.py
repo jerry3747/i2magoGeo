@@ -164,6 +164,9 @@ async def step_cognition(task_id: str, llm, providers) -> None:
         model = await llm(
             "只输出 JSON。提取 brand_names、company_names、product_names、exclusive_terms、category、parent_category、category_aliases、proof_points。"
             "category 必须是功能已经分化的最具体品类，不要写成更宽的上位品类。例如「维达冰感湿巾」的 category 是「冰感湿巾」，parent_category 是「湿巾」。"
+            "但也不能比用户输入更窄：用户输入已经是具体产品时，category 取它对应的品类，不要缩到技术子类型。"
+            "例如输入「博朗剃须刀」，category 是「电动剃须刀」或「剃须刀」，不是「往复式电动剃须刀」——往复式只是技术路线，不是品类。"
+            "category_aliases 要给出用户和 AI 都可能用的叫法，至少覆盖去掉修饰语后的通用叫法。"
             "具体品类不要放进 product_names 或 exclusive_terms。"
             "category_aliases 只能是同一件东西的叫法，例如冰感湿巾的别名是凉感湿巾、降温湿巾、清凉湿巾。"
             "便携、抽取、独立装只是包装；止汗、消毒、卸妆是另一种用途；冰巾和冰毛巾是另一种产品。这些都不要写入 category_aliases。"
@@ -432,7 +435,12 @@ async def step_stats(task_id: str, llm) -> None:
             # 品类命中改由答案原文判定：出现具体品类或同义叫法就算命中。
             # 模型自己的 category_hit 会漂移，不同维度标准不一致。
             hit_tokens = [category, *category_aliases]
-            hit = category_hit_in(sample.answer_text or "", hit_tokens)
+            # 字符串规则给确定性下限：出现品类名或邻近的功能+核心词必命中。
+            # 模型判断补上限：清单式回答只列品牌（「1. 博朗9系 2. 飞利浦7系」）
+            # 时正文里没有品类词，字符串抓不到，但显然在讲这个品类。
+            string_hit = category_hit_in(sample.answer_text or "", hit_tokens)
+            model_hit = any(bool(item.get("category_hit")) for item in mentions)
+            hit = string_hit or model_hit
             seen_names = set()
             for item in mentions:
                 item["category_hit"] = hit
@@ -547,7 +555,16 @@ def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: 
         # 纯品类（如「冰感湿巾」）才没有目标品牌。
         targets = []
         if subject.input_text and subject.input_text.strip() != category.strip():
-            for item in [subject.input_text.strip(), *names]:
+            # 只用品牌名与产品名做目标别名。exclusive_terms 是卖点与技术词
+            # （「声波震动科技」「三刀头浮动系统」），当别名会让答案里提一句技术
+            # 就算命中目标，把目标提及率虚高。
+            object_names = [
+                str(item)
+                for key in ("brand_names", "product_names")
+                for item in context.get(key) or []
+                if item
+            ]
+            for item in [subject.input_text.strip(), *object_names]:
                 if item and item != category and item not in targets:
                     targets.append(item)
         names = [name for name in names if name != category]
