@@ -428,8 +428,9 @@ export default function ReportPage() {
               <thead>
                 <tr>
                   <th>问题簇</th>
-                  <th className="num">{isBrand ? "品牌提及率" : "品类提及率"}</th>
-                  <th className="num">{isBrand ? "Top1" : "品牌出现率"}</th>
+                  <th className="num">{isBrand ? "品牌提及率" : hasTarget ? "目标提及率" : "品类提及率"}</th>
+                  <th className="num">{isBrand || hasTarget ? "Top1" : "品牌出现率"}</th>
+                  <th className="num">品类提及率</th>
                   <th style={{ width: "34%" }}></th>
                 </tr>
               </thead>
@@ -437,12 +438,13 @@ export default function ReportPage() {
                 {[...(report.summary.slices.clusters || [])]
                   .sort(
                     (a, b) =>
-                      ratio(a.metrics[isBrand ? "brand_mention" : "category_mention"]) -
-                      ratio(b.metrics[isBrand ? "brand_mention" : "category_mention"])
+                      ratio(a.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"]) -
+                      ratio(b.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"])
                   )
                   .map((item) => {
-                    const main = item.metrics[isBrand ? "brand_mention" : "category_mention"];
-                    const second = isBrand ? item.metrics.top1 : item.metrics.brand_presence;
+                    const main = item.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"];
+                    const second = isBrand || hasTarget ? item.metrics.top1 : item.metrics.brand_presence;
+                    const third = item.metrics.category_mention;
                     const value = ratio(main);
                     return (
                       <tr key={item.name}>
@@ -452,6 +454,9 @@ export default function ReportPage() {
                         </td>
                         <td className="num" style={{ color: "var(--ink-3)" }}>
                           {percent(second)}
+                        </td>
+                        <td className="num" style={{ color: "var(--ink-4)" }}>
+                          {percent(third)}
                         </td>
                         <td>
                           <span className="track" style={{ height: 3 }}>
@@ -465,10 +470,57 @@ export default function ReportPage() {
             </table>
           </div>
           <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-            按提及率从低到高排列，缺口在前。
+            {hasTarget ? "按目标提及率从低到高排列，缺口在前。" : "按提及率从低到高排列，缺口在前。"}
           </p>
         </section>
       )}
+
+      {/* 机会清单：被回答了但没提到检测对象的问题 */}
+      {(() => {
+        const gaps = ((report.summary as Record<string, unknown>).opportunities || []) as Array<{
+          question: string;
+          cluster: string;
+          providers: number;
+          leaders: string[];
+          state?: string;
+          target_hits?: number;
+        }>;
+        if (!gaps.length) return null;
+        return (
+          <section className="reveal">
+            <h2>机会清单</h2>
+            <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
+              这些问题 AI 给出了推荐，但检测对象没有出现在答案里——正是可以直接动手的地方。
+            </p>
+            <div className="table-wrap" style={{ marginTop: 14 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>问题</th>
+                    <th>问题簇</th>
+                    <th className="num">状态</th>
+                    <th>答案里出现的品牌</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gaps.map((gap, index) => (
+                    <tr key={`${index}-${gap.question}`}>
+                      <td style={{ color: "var(--ink)" }}>{gap.question}</td>
+                      <td><span className="badge">{gap.cluster}</span></td>
+                      <td>
+                        <span className={`badge ${gap.state === "缺席" ? "danger" : "warn"}`}>
+                          {gap.state} {gap.target_hits}/{gap.providers}
+                        </span>
+                      </td>
+                      <td style={{ color: "var(--ink-3)" }}>{gap.leaders.join("、") || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 优化建议 */}
       {!!report.advice?.length && (

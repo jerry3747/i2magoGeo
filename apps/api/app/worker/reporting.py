@@ -26,6 +26,7 @@ def _valid_samples(db, task: Task) -> list[dict]:
         samples.append(
             {
                 "id": str(sample.id),
+                "query_id": str(query.id),
                 "provider": sample.provider,
                 "cluster": query.cluster,
                 "intent": query.intent,
@@ -140,6 +141,46 @@ DEFAULT_ADVICE = {
     "cause": "这类问题下品牌整体缺席。",
     "action": "围绕该主题补充可被检索引用的内容，并在其中出现具体品类名与产品名。",
 }
+
+
+def _opportunities(samples: list[dict]) -> list[dict]:
+    """机会清单：检测对象缺席或提及很弱的问题，以及这些问题里谁赢了。
+
+    「缺席」是一条都没提；「微弱」是目标出现的样本不到这个问题的三分之一。
+    这才是可直接动手的地方——AI 在这个问题下列了别人，把你漏掉或弱化了。
+    """
+    by_query: dict[str, dict] = {}
+    for sample in samples:
+        bucket = by_query.setdefault(sample["query_id"], {"question": sample["question"], "cluster": sample["cluster"], "samples": []})
+        bucket["samples"].append(sample)
+    gaps = []
+    for bucket in by_query.values():
+        rows = bucket["samples"]
+        target_hits = sum(
+            1 for sample in rows if any(item.get("is_target") for item in sample["mentions"])
+        )
+        rate = target_hits / len(rows) if rows else 0
+        if rate >= 0.34:
+            continue
+        leaders: dict[str, int] = {}
+        for sample in rows:
+            for item in sample["mentions"]:
+                name = (item.get("brand_name") or "").strip()
+                if name and not item.get("is_target"):
+                    leaders[name] = leaders.get(name, 0) + 1
+        leaders_sorted = sorted(leaders.items(), key=lambda item: -item[1])
+        gaps.append(
+            {
+                "question": bucket["question"],
+                "cluster": bucket["cluster"],
+                "providers": len(rows),
+                "target_hits": target_hits,
+                "state": "缺席" if target_hits == 0 else "微弱",
+                "leaders": [name for name, _ in leaders_sorted[:3]],
+            }
+        )
+    gaps.sort(key=lambda gap: (gap["target_hits"], gap["question"]))
+    return gaps
 
 
 def _advice(slices: dict, queries: list[dict]) -> list[dict]:
@@ -269,6 +310,7 @@ def finish_report(db, task: Task, template: str, verified: list[str], baseline: 
         "target": target or {},
         "metrics": metrics,
         "slices": slices,
+        "opportunities": _opportunities(samples),
         "evidence": _evidence(samples, template),
         "query_set_version": _version(db, task),
     }
