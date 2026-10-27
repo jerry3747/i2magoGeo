@@ -41,7 +41,14 @@ type Report = {
     evidence: Evidence[];
     compare?: { metrics: Record<string, CompareMetric>; evidence_pairs: Array<Record<string, string>> };
   };
-  advice: Array<{ cluster: string; text: string; needs_evidence: boolean }>;
+  advice: Array<{
+    cluster: string;
+    text: string;
+    needs_evidence: boolean;
+    direction?: string;
+    channels?: string;
+    topics?: string[];
+  }>;
 };
 
 const NAMES: Record<string, string> = {
@@ -292,7 +299,7 @@ export default function ReportPage() {
       {/* 平台拆分 */}
       {!!report.summary.slices.providers?.length && (
         <section className="reveal">
-          <h2>平台拆分</h2>
+          <h2>目标提及率 · 各平台表现</h2>
           <div className="panel" style={{ marginTop: 0, padding: "16px 16px" }}>
             <div className="provider-list">
               {report.summary.slices.providers.map((item, index) => {
@@ -475,9 +482,19 @@ export default function ReportPage() {
                 <div className="body">
                   <span className="cluster">{item.cluster}</span>
                   <p>{item.text}</p>
-                  {!!cluster?.sources?.length && (
-                    <p style={{ marginTop: 10, fontSize: 12, color: "var(--ink-4)" }}>
-                      常见内容源：{cluster.sources.join("、")}
+                  {item.direction && (
+                    <p style={{ marginTop: 10, fontSize: 13, color: "var(--ink-2)" }}>
+                      <span style={{ color: "var(--ink-4)" }}>内容方向：</span>{item.direction}
+                    </p>
+                  )}
+                  {!!item.topics?.length && (
+                    <p style={{ marginTop: 6, fontSize: 13, color: "var(--ink-2)" }}>
+                      <span style={{ color: "var(--ink-4)" }}>选题：</span>{item.topics.join("、")}
+                    </p>
+                  )}
+                  {item.channels && (
+                    <p style={{ marginTop: 6, fontSize: 13, color: "var(--ink-2)" }}>
+                      <span style={{ color: "var(--ink-4)" }}>发布：</span>{item.channels}
                     </p>
                   )}
                 </div>

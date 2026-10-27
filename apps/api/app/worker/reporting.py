@@ -93,7 +93,31 @@ def _evidence(samples: list[dict], template: str) -> list[dict]:
     return items
 
 
-# 四个维度的诊断口径。建议必须说清「为什么低」和「该做什么」，不能只重复同一句模板。
+# 四个维度的内容方向与发布渠道。建议不是一句模板，而是给出能落地的三件事：
+# 内容方向、选题（直接用该维度下真实的问题）、发布平台。
+DIMENSION_PLAN = {
+    "购物推荐": {
+        "direction": "把检测对象写进第三方横评、年度榜单和同价位对比，标题带具体品类与选购维度。",
+        "channels": "什么值得买、知乎好物推荐、小红书、京东/淘宝内容频道",
+    },
+    "场景方案": {
+        "direction": "做场景化选购清单：人群 + 时间 + 地点 + 该买什么，把产品放进「这个场景要买哪几件」。",
+        "channels": "知乎、小红书、B站图文、公众号",
+    },
+    "问题解决": {
+        "direction": "把每个疑虑写成一篇答疑：成分、检测报告、适用人群，文末给符合条件的产品。",
+        "channels": "知乎问答、官网 FAQ、百家号、电商详情页",
+    },
+    "品类认知": {
+        "direction": "做方案级横向对比：参数表、适用场景、成本，把产品作为对比项之一。",
+        "channels": "知乎、什么值得买、垂直媒体评测、公众号",
+    },
+}
+DEFAULT_PLAN = {
+    "direction": "围绕该主题补充可被检索引用的内容，并在其中出现具体品类名与产品名。",
+    "channels": "知乎、小红书、什么值得买",
+}
+
 DIMENSION_ADVICE = {
     "购物推荐": {
         "cause": "AI 在这类问题上会直接给品牌清单，能不能进清单取决于有没有被榜单、横评、测评反复引用。",
@@ -118,16 +142,18 @@ DEFAULT_ADVICE = {
 }
 
 
-def _advice(slices: dict, verified: list[str]) -> list[dict]:
-    """只针对真实缺口写建议。维度达标就不写，全部达标只给整体结论。
+def _advice(slices: dict, queries: list[dict]) -> list[dict]:
+    """只针对真实缺口给建议，并落到内容规划：内容方向、选题、发布渠道。
 
-    判定基准：维度的目标提及率不低于 BENCH_MARK，且该维度有一定样本量。
-    低于基准才给建议，并写明离基准还差几条答案、以及 Top1/Top3 的实际命中。
+    选题直接取该维度下真实的问题，渠道按维度给。达标就不写，全部达标给整体结论。
     """
-    verified_set = {item for item in verified if item}
     clusters = slices.get("clusters") or []
     BENCH_MARK = 0.6
     MIN_DEN = 6
+
+    topics: dict[str, list[str]] = {}
+    for q in queries or []:
+        topics.setdefault(str(q["cluster"]), []).append(str(q["text"]))
 
     def box_of(metrics: dict) -> dict:
         # 优先看检测对象本身；没有目标就看品类提及率。
@@ -143,13 +169,12 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
         metrics = item["metrics"]
         box = box_of(metrics)
         den = box.get("den", 0)
-        num = box.get("num", 0)
         if not den or den < MIN_DEN:
             continue
         rows.append({
             "name": item["name"],
-            "rate": num / den,
-            "num": num,
+            "rate": box["num"] / den,
+            "num": box["num"],
             "den": den,
             "top1": (metrics.get("top1") or {}).get("num", 0),
             "top3": (metrics.get("top3") or {}).get("num", 0),
@@ -163,27 +188,23 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
             continue
         gap = max(1, round((BENCH_MARK - row["rate"]) * row["den"]))
         label = "目标提及" if row["metrics"].get("target_mention") else "提及"
-        copy = DIMENSION_ADVICE.get(row["name"], DEFAULT_ADVICE)
-        head = (
-            f"「{row['name']}」{label} {row['num']}/{row['den']}（{row['rate'] * 100:.0f}%），"
-            f"离基准 60% 还差约 {gap} 条答案"
-        )
-        text = (
-            f"{head}。Top1 命中 {row['top1']} 次、Top3 命中 {row['top3']} 次。"
-            f"{copy['cause']}{copy['action']}"
-        )
-        if verified_set:
-            text += f"可引用的已核实事实：{'；'.join(list(verified_set)[:3])}。"
+        plan = DIMENSION_PLAN.get(row["name"], DEFAULT_PLAN)
+        topics_here = topics.get(row["name"], [])[:4]
         advice.append(
             {
                 "cluster": row["name"],
-                "text": text,
-                "needs_evidence": not verified_set,
+                "text": (
+                    f"「{row['name']}」{label} {row['num']}/{row['den']}（{row['rate'] * 100:.0f}%），"
+                    f"离基准 60% 还差约 {gap} 条答案。Top1 命中 {row['top1']} 次、Top3 命中 {row['top3']} 次。"
+                ),
+                "direction": plan["direction"],
+                "channels": plan["channels"],
+                "topics": topics_here,
+                "needs_evidence": False,
             }
         )
 
     if not advice:
-        # 都达标了就不硬凑。给一句整体结论，让用户清楚现在不用做什么。
         best = max(rows, key=lambda r: r["rate"], default=None)
         names = "、".join(f"「{r['name']}」{r['rate'] * 100:.0f}%" for r in rows) if rows else "—"
         advice.append(
@@ -194,6 +215,9 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
                     + (f"其中「{best['name']}」{best['rate'] * 100:.0f}% 最稳。" if best else "")
                     + "建议先观察一段，再决定是否加投内容，不要为了凑建议而盲目产内容。"
                 ),
+                "direction": "",
+                "channels": "",
+                "topics": [],
                 "needs_evidence": False,
                 "no_action_needed": True,
             }
@@ -255,7 +279,13 @@ def finish_report(db, task: Task, template: str, verified: list[str], baseline: 
         template="compare" if baseline else template,
         baseline_report_id=baseline.id if baseline else None,
         summary=summary,
-        advice=_advice(slices, verified),
+        advice=_advice(
+            slices,
+            [
+                {"cluster": q.cluster, "text": q.text}
+                for q in db.query(Query).filter(Query.query_set_id == task.query_set_id).order_by(Query.position).all()
+            ],
+        ),
     )
     db.add(report)
     all_providers = all(overview["by_provider"][name] > 0 for name in overview["by_provider"])
