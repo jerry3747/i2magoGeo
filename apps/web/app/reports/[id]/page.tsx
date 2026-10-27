@@ -148,10 +148,14 @@ export default function ReportPage() {
   return (
     <>
       <header className="report-head rise rise-1">
-        <p className="kicker">
-          {isCompare ? "Compare" : isBrand ? "Brand" : "Category"}
-        </p>
-        <h1 style={{ marginBottom: 0 }}>{report.display_name}</h1>
+        {/* 小标签放用户输入的原词，不用 Brand / Category 这类内部类型名。
+            输入与展示名相同时，标题用「检测报告」，避免两行重复同一个词。 */}
+        <p className="kicker">{report.input_text || report.display_name}</p>
+        <h1 style={{ marginBottom: 0 }}>
+          {report.input_text && report.input_text !== report.display_name
+            ? report.display_name
+            : "检测报告"}
+        </h1>
 
         <div className="report-meta">
           <span className={isCompare ? "badge brand" : "badge"}>

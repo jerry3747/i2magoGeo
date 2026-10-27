@@ -479,7 +479,10 @@ async def step_report(task_id: str) -> None:
             template = "brand" if subject.detected_type == "brand" else "category"
         verified = [item.get("text") for item in payload.get("evidence") or [] if item.get("verified") and item.get("text")]
         target = {
-            "name": str(payload.get("display_name") or (subject.display_name if subject else "") or ""),
+            # name 用用户输入的原词。display_name 是规范化后的品类名（可能只有
+            # 「冰感湿巾」），拿它当对象名会丢掉品牌，报告和建议里都会读错。
+            "name": str(payload.get("input_text") or payload.get("display_name") or ""),
+            "display_name": str(payload.get("display_name") or (subject.display_name if subject else "") or ""),
             "input_text": str(payload.get("input_text") or ""),
             "category": str(payload.get("category") or ""),
             "aliases": [str(item) for item in payload.get("target_aliases") or []],
