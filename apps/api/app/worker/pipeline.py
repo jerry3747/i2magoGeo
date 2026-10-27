@@ -163,10 +163,11 @@ async def step_cognition(task_id: str, llm, providers) -> None:
         subject = db.get(Subject, task.subject_id)
         model = await llm(
             "只输出 JSON。提取 brand_names、company_names、product_names、exclusive_terms、category、parent_category、category_aliases、proof_points。"
-            "category 必须是功能已经分化的最具体品类，不要写成更宽的上位品类。例如「维达冰感湿巾」的 category 是「冰感湿巾」，parent_category 是「湿巾」。"
-            "但也不能比用户输入更窄：用户输入已经是具体产品时，category 取它对应的品类，不要缩到技术子类型。"
-            "例如输入「博朗剃须刀」，category 是「电动剃须刀」或「剃须刀」，不是「往复式电动剃须刀」——往复式只是技术路线，不是品类。"
-            "category_aliases 要给出用户和 AI 都可能用的叫法，至少覆盖去掉修饰语后的通用叫法。"
+            "category 取用户输入去掉品牌名与公司名后剩下的部分，不要自己加限定语。"
+            "输入「博朗剃须刀」→「剃须刀」，不是「电动剃须刀」，也不是「往复式电动剃须刀」；"
+            "输入「维达冰感湿巾」→「冰感湿巾」。电动、往复式、便携、男士这些都是限定语，加上去会把品类收窄。"
+            "parent_category 是比 category 更宽一层，例如「剃须刀」的 parent_category 是「男士理容电器」，「冰感湿巾」的是「湿巾」。"
+            "category_aliases 给出用户和 AI 都可能用的叫法，可以包含带限定语的常见说法，例如「剃须刀」的别名有「电动剃须刀」「刮胡刀」。"
             "具体品类不要放进 product_names 或 exclusive_terms。"
             "category_aliases 只能是同一件东西的叫法，例如冰感湿巾的别名是凉感湿巾、降温湿巾、清凉湿巾。"
             "便携、抽取、独立装只是包装；止汗、消毒、卸妆是另一种用途；冰巾和冰毛巾是另一种产品。这些都不要写入 category_aliases。"
@@ -548,6 +549,21 @@ def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: 
         display = (context.get("brand_names") or [label or subject.input_text])[0]
         targets = list(context.get("brand_names") or ([label] if label else []))
     else:
+        # 品类优先从用户输入里推导：去掉品牌与公司名后剩下的就是品类。
+        # 「博朗剃须刀」→「剃须刀」，「维达冰感湿巾」→「冰感湿巾」。
+        # 模型容易自作主张加限定语（电动、往复式），把品类收窄成技术子类。
+        derived = subject.input_text or ""
+        brand_tokens = [
+            str(item)
+            for key in ("brand_names", "company_names")
+            for item in context.get(key) or []
+            if item
+        ]
+        for token in sorted(brand_tokens, key=len, reverse=True):
+            derived = derived.replace(token, "")
+        derived = derived.strip(" 　·-—_/（）()[]【】")
+        if 2 <= len(derived) <= 20:
+            category = derived
         display = category or subject.input_text
         category = category or subject.input_text
         # 检测对象始终是用户输入本身。输入的品类名里常带品牌（「维达冰感湿巾」），

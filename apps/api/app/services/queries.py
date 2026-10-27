@@ -46,20 +46,35 @@ _OTHER_JOBS = ("止汗", "消毒", "杀菌", "除菌", "卸妆", "清洁", "去�
 
 
 def valid_category_aliases(category: str, parent: str, aliases: list) -> list[str]:
-    """只保留和具体品类是同一件东西的叫法。"""
+    """只保留和具体品类是同一件东西的叫法。
+
+    判定放宽到三种包含关系：别名含品类、品类含别名、别名含上位品类。
+    原来只认第三种，遇到「剃须刀」这种上位品类是「男士理容电器」的情况，
+    「电动剃须刀」会被误删，品类别名表直接空掉。
+    """
     kept: list[str] = []
     for raw in aliases or []:
         alias = str(raw or "").strip()
         if len(alias) < 2 or alias in {category, parent} or alias in kept:
             continue
-        if parent and parent not in alias:
+        base = ""
+        if parent and parent in alias:
+            base = parent
+        elif category and category in alias:
+            base = category
+        elif category and alias in category:
+            base = alias
+        if not base:
             continue
         if any(job in alias and job not in category for job in _OTHER_JOBS):
             continue
-        rest = alias.replace(parent, "") if parent else alias
+        rest = alias.replace(base, "")
         for word in _PACKAGE_WORDS:
             rest = rest.replace(word, "")
-        if parent and not rest.strip():
+        # 去掉基词后只剩包装词（便携、抽取、独立装）的，不是别名。
+        if not rest.strip():
+            continue
+        if any(job in rest for job in _OTHER_JOBS):
             continue
         kept.append(alias)
     return kept
