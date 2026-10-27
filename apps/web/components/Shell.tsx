@@ -8,7 +8,7 @@ type Account = { email: string; quota_remaining: number };
 
 const LINKS = [
   { href: "/reports", label: "历史报告" },
-  { href: "/content", label: "内容草稿" },
+  { href: "/content", label: "内容规划" },
   { href: "/account", label: "账号" },
 ];
 

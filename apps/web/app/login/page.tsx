@@ -44,7 +44,7 @@ function LoginForm() {
         <p className="kicker">Account</p>
         <h1>回到诊断台。</h1>
         <p className="lede">
-          登录后可以发起检测、回看历史报告，并从报告缺口生成内容草稿。
+          登录后可以发起检测、回看历史报告，并从报告缺口生成内容规划。
         </p>
         <ul className="auth-points">
           <li>问题先冻结再采样，基线值与再测值可直接对比。</li>

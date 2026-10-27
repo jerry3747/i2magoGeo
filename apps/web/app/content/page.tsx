@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 type Item = { id: string; title: string; draft_type: string; status: string; updated_at: string };
 
 const TYPE_LABEL: Record<string, string> = {
+  plan: "内容规划",
   faq: "FAQ",
   compare: "选购对比",
   scenario: "场景问答",
@@ -29,8 +30,8 @@ export default function ContentPage() {
     <>
       <div className="list-head rise rise-1">
         <div>
-          <p className="kicker">Drafts</p>
-          <h1 style={{ marginBottom: 8 }}>内容草稿</h1>
+          <p className="kicker">规划</p>
+          <h1 style={{ marginBottom: 8 }}>内容规划</h1>
           <p className="lede" style={{ marginBottom: 0 }}>
             草稿只使用已核实事实。没有证据的段落保持「待补充」，不会自动发布到任何站点。
           </p>
@@ -43,9 +44,9 @@ export default function ContentPage() {
       {!loading && !items.length && !error && (
         <div className="empty rise">
           <span className="empty-mark">0</span>
-          <strong>还没有草稿</strong>
+          <strong>还没有内容规划</strong>
           <span style={{ fontSize: 13.5, maxWidth: "44ch" }}>
-            打开一份基线或对比报告，点击「生成内容草稿」，系统会选缺口最大的问题簇起草。
+            打开一份基线或对比报告，点击「生成内容规划」，系统会按维度缺口给出内容方向、选题与发布渠道。
           </span>
           <Link className="button ghost sm" href="/reports" style={{ marginTop: 8 }}>
             去看报告

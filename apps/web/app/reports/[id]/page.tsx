@@ -204,7 +204,7 @@ export default function ReportPage() {
             </Link>
           )}
           <button className="ghost" onClick={drafts} disabled={drafting}>
-            {drafting ? "正在排队" : "生成内容草稿"}
+            {drafting ? "正在排队" : "生成内容规划"}
           </button>
           <button className="ghost" onClick={() => window.print()}>
             下载 PDF

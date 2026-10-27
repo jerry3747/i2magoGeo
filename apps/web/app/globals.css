@@ -2734,9 +2734,10 @@ th.num {
   padding-left: 0;
 }
 
-/* 打印：隐藏操作与装饰，纸张为白底 */
+/* 打印：保留深色主题与配色。浏览器默认会剥掉背景色，需显式开启颜色还原。 */
 @media print {
-  body { background: #fff; }
+  :root { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  body { background: var(--bg-0) !important; color: var(--ink); }
   .report-actions,
   .kicker::after,
   .foot .links { display: none !important; }

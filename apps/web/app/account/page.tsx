@@ -102,7 +102,7 @@ export default function AccountPage() {
             <span>回看每次检测的口径与样本</span>
           </Link>
           <Link className="metric compact" href="/content" style={{ display: "block" }}>
-            <b>内容草稿</b>
+            <b>内容规划</b>
             <span>从报告缺口起草可编辑内容</span>
           </Link>
           <Link className="metric compact" href="/" style={{ display: "block" }}>
