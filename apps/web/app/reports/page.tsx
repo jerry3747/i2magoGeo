@@ -8,6 +8,7 @@ type Item = {
   task_id: string;
   report_id: string | null;
   created_at: string;
+  input_text: string;
   display_name: string;
   detected_type: string;
   template: string;
@@ -166,7 +167,13 @@ export default function ReportsPage() {
                       {formatTime(item.created_at)}
                     </td>
                     <td>
-                      <span style={{ fontWeight: 550 }}>{item.display_name}</span>
+                      {/* 主体按用户输入显示，否则同为「剃须刀」的飞科和博朗分不清。 */}
+                      <span style={{ fontWeight: 550 }}>{item.input_text || item.display_name}</span>
+                      {item.input_text && item.input_text !== item.display_name && (
+                        <span style={{ color: "var(--ink-4)", fontSize: 12, marginLeft: 8 }}>
+                          {item.display_name}
+                        </span>
+                      )}
                     </td>
                     <td>
                       <span className={isCompare ? "badge brand" : "badge"}>

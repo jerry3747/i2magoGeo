@@ -66,6 +66,8 @@ def list_reports(request: Request, detected_type: str = "", status: str = ""):
                     "task_id": str(task.id),
                     "report_id": str(report.id) if report else None,
                     "created_at": task.created_at.isoformat(),
+                    # 列表按用户输入区分：同为「剃须刀」，飞科和博朗要能分清。
+                    "input_text": subject.input_text,
                     "display_name": subject.display_name,
                     "detected_type": subject.detected_type,
                     "template": report.template if report else task.kind,
