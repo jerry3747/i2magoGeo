@@ -65,14 +65,59 @@ def _is_target(name: str, llm_flag, targets: set) -> bool:
     return any(t and (t in name or name in t) for t in targets)
 
 
-def _normalize(items: list, targets: set, category_hit: bool, reason: str, fallback_excerpt: str) -> list[dict]:
+# 品牌名后面常跟着品类词、属性词，直接统计会把同一个品牌拆成多条。
+# 例：「维达冰感湿巾」「维达」要归并成「维达」；「清风冰感降温湿巾」「清风」归并成「清风」。
+_GENERIC_TAIL_WORDS = (
+    "湿纸巾", "湿巾", "湿厕纸", "纸巾",
+    "凉感", "冰感", "降温", "冷感", "清凉", "冰爽", "冰巾",
+    "喷雾", "毛巾", "贴", "凝露", "凝胶",
+)
+
+
+def _canonical_brand(name: str, tokens: list[str]) -> str:
+    """把「品牌+品类/属性」收敛到品牌本身。只在能安全剥离时收敛。"""
+    text = (name or "").strip()
+    if not text:
+        return text
+    original = text
+    # 先剥品类与别名（长的优先，避免「冰感湿巾」被「湿巾」先剥掉）。
+    for token in sorted([t for t in tokens if len(t) >= 2], key=len, reverse=True):
+        if text.endswith(token) and len(text) > len(token):
+            text = text[: -len(token)].strip(" 　·-—_/（）()[]【】")
+    # 再剥残留的通用属性词。
+    changed = True
+    while changed and len(text) > 2:
+        changed = False
+        for word in _GENERIC_TAIL_WORDS:
+            if text.endswith(word) and len(text) - len(word) >= 2:
+                text = text[: -len(word)].strip(" 　·-—_/（）()[]【】")
+                changed = True
+    # 剥完太短就还原，避免把正常品牌名削没了。
+    if len(text) < 2:
+        return original
+    return text
+
+
+def _normalize(
+    items: list,
+    targets: set,
+    category_hit: bool,
+    reason: str,
+    fallback_excerpt: str,
+    tokens: list[str] | None = None,
+) -> list[dict]:
+    tokens = tokens or []
     mentions = []
     seen = set()
     for raw in items:
         if not isinstance(raw, dict):
             continue
-        name = str(raw.get("brand_name") or "").strip()
-        if not name or name in seen:
+        raw_name = str(raw.get("brand_name") or "").strip()
+        if not raw_name:
+            continue
+        name = _canonical_brand(raw_name, tokens)
+        if name in seen:
+            # 同一条答案里既写了「维达」又写了「维达冰感湿巾」，归并后重复，取更靠前的位次。
             continue
         seen.add(name)
         rank = raw.get("rank")
@@ -129,6 +174,8 @@ async def extract_mentions_batch(
             continue
         by_id[index] = row
     target_set = set(targets)
+    # 品类与别名作为可剥离的词，用于把「维达冰感湿巾」归并到「维达」。
+    tokens = [category, *category_aliases]
     output = []
     for index, answer in enumerate(answers, start=1):
         row = by_id.get(index)
@@ -152,6 +199,6 @@ async def extract_mentions_batch(
         mentions = row.get("mentions")
         if not isinstance(mentions, list):
             mentions = []
-        output.append(_normalize(mentions, target_set, category_hit, reason, answer))
+        output.append(_normalize(mentions, target_set, category_hit, reason, answer, tokens))
     return output
 

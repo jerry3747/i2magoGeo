@@ -95,6 +95,11 @@ DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知")
 # 每个维度的最低条数。提示词里也有同样约束，这里做兜底校验。
 DIMENSION_FLOOR = {"购物推荐": 8, "场景方案": 8, "问题解决": 5, "品类认知": 3}
 SEARCH_VARIANTS = 3
+# 场景方案必须带购买意图，否则 AI 会答成通识科普，品牌必然缺席。
+PURCHASE_CUES = (
+    "推荐", "牌子", "品牌", "买", "哪款", "哪个", "选购", "好物", "神器",
+    "装备", "用品", "清单", "值得", "测评", "排行", "榜",
+)
 
 
 def _clean_terms(raw_terms, fallback: str, banned: list[str], leaked: list[str]) -> list[str]:
@@ -152,6 +157,9 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
             continue
         terms = _clean_terms(item.get("search_terms") or item.get("搜索词"), question, banned, leaked)
         blob = f"{question} {' '.join(terms)}"
+        # 场景方案必须指向「买什么」，否则会被答成通识科普。
+        if dimension == "场景方案" and not any(cue in blob for cue in PURCHASE_CUES):
+            continue
         has_specific = any(name in blob for name in specific)
         # 不升维：除场景方案外都要出现具体品类叫法；场景方案若点了上位品类也要限定。
         if specific:

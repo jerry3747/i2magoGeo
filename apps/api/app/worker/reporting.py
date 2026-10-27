@@ -93,9 +93,39 @@ def _evidence(samples: list[dict], template: str) -> list[dict]:
     return items
 
 
+# 四个维度的诊断口径。建议必须说清「为什么低」和「该做什么」，不能只重复同一句模板。
+DIMENSION_ADVICE = {
+    "购物推荐": {
+        "cause": "AI 在这类问题上会直接给品牌清单，能不能进清单取决于有没有被榜单、横评、测评反复引用。",
+        "action": "优先进入第三方测评合集、年度榜单和同价位横评，标题与正文都带具体品类名和选购维度（成分、含液量、适用人群）。",
+    },
+    "场景方案": {
+        "cause": "场景题容易被答成通用降温或防暑方法，AI 只讲怎么做、不列产品，品牌自然缺席。",
+        "action": "写场景化选购内容（人群 + 时间 + 地点 + 该买什么），把产品放进「这个场景需要买哪几件」的清单里，而不是只讲原理。",
+    },
+    "问题解决": {
+        "cause": "疑虑类问题 AI 先解释原理与安全性，品牌只会出现在「哪些产品符合要求」的段落。",
+        "action": "针对每个疑虑准备可核实的解释（成分、检测报告、适用人群），并在同一页面给出符合条件的产品清单。",
+    },
+    "品类认知": {
+        "cause": "品类对比题 AI 常给方案级结论，具体品牌往往不出现。",
+        "action": "做同任务方案的横向对比（参数表、适用场景、成本），把产品作为对比项之一呈现，而不是只讲两类产品的区别。",
+    },
+}
+DEFAULT_ADVICE = {
+    "cause": "这类问题下品牌整体缺席。",
+    "action": "围绕该主题补充可被检索引用的内容，并在其中出现具体品类名与产品名。",
+}
+
+
 def _advice(slices: dict, verified: list[str]) -> list[dict]:
     verified_set = {item for item in verified if item}
     clusters = slices.get("clusters") or []
+    evidence_note = (
+        f"已核实事实可引用：{'；'.join(list(verified_set)[:3])}。"
+        if verified_set
+        else "当前没有已核实的资质、参数或检测证据，补充证据前不要写具体数字。"
+    )
 
     def rate(item: dict) -> float:
         metrics = item["metrics"]
@@ -108,15 +138,23 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
     for item in sorted(clusters, key=rate):
         if len(advice) >= 8:
             break
-        proofs = [proof for proof in item.get("proofs") or [] if proof in verified_set]
-        sources = "、".join(item.get("sources") or []) or "测评、问答和官网说明"
-        if proofs:
-            text = f"「{item['name']}」的提及偏低。可以按「{item.get('angle') or '可核实的使用场景'}」来写，并引用已核实事实：{'；'.join(proofs)}。这类问题常见的内容源是{sources}。"
-            needs = False
-        else:
-            text = f"「{item['name']}」缺少可引用的已核实证据。需要补充证据后再写，不要补造参数、资质或销量。"
-            needs = True
-        advice.append({"cluster": item["name"], "text": text, "needs_evidence": needs})
+        metrics = item["metrics"]
+        box = metrics.get("brand_mention") or metrics.get("category_mention") or {}
+        num, den = box.get("num", 0), box.get("den", 0)
+        top1 = (metrics.get("top1") or {}).get("num", 0)
+        top3 = (metrics.get("top3") or {}).get("num", 0)
+        copy = DIMENSION_ADVICE.get(item["name"], DEFAULT_ADVICE)
+        head = f"「{item['name']}」提及 {num}/{den}" if den else f"「{item['name']}」没有有效样本"
+        if den:
+            head += f"（{num * 100 // den}%），Top1 命中 {top1} 次、Top3 命中 {top3} 次"
+        text = f"{head}。{copy['cause']}{copy['action']}{evidence_note}"
+        advice.append(
+            {
+                "cluster": item["name"],
+                "text": text,
+                "needs_evidence": not verified_set,
+            }
+        )
     return advice
 
 
