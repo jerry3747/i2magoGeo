@@ -62,6 +62,9 @@ def category_metrics(samples: list[dict]) -> dict:
     den = len(samples)
     any_brand = 0
     target = 0
+    # 目标的位次命中：Top1 指的是检测对象排在第一位的答案数，
+    # 不是「全品类排第一的那个品牌」。
+    target_top = {1: 0, 2: 0, 3: 0}
     category_hit = 0
     ordered = 0
     brand_counts: dict[str, int] = defaultdict(int)
@@ -80,8 +83,12 @@ def category_metrics(samples: list[dict]) -> dict:
             name = (item.get("brand_name") or "").strip()
             if name and item.get("is_target"):
                 brand_is_target[name] = True
-        if any(item.get("is_target") for item in sample.get("mentions") or []):
+        flags = _sample_flags(sample)
+        if flags["target"]:
             target += 1
+        for rank in (1, 2, 3):
+            if flags["top"][rank]:
+                target_top[rank] += 1
         for name, rank in presence.items():
             brand_counts[name] += 1
             first_seen.setdefault(name, index)
@@ -89,6 +96,7 @@ def category_metrics(samples: list[dict]) -> dict:
                 rank_counts[rank][name] += 1
 
     def pick(rank: int) -> tuple[str | None, dict | None]:
+        """该位次上最常出现的品牌，仅用于「谁占了这个位次」的说明。"""
         bucket = rank_counts[rank]
         if not bucket:
             return None, None
@@ -96,11 +104,12 @@ def category_metrics(samples: list[dict]) -> dict:
         return winner, _ratio(bucket[winner], den)
 
     top_names = {}
-    tops = {}
+    leader = {}
     for rank, key in ((1, "top1"), (2, "top2"), (3, "top3")):
         name, ratio = pick(rank)
         top_names[key] = name
-        tops[key] = ratio
+        # 该位次的实际占据者，用于说明「这个位次现在被谁占了」。
+        leader[key] = {"brand": name, **(ratio or {})}
 
     ranking = []
     for name, count in sorted(brand_counts.items(), key=lambda item: (-item[1], first_seen[item[0]], item[0])):
@@ -116,13 +125,18 @@ def category_metrics(samples: list[dict]) -> dict:
             }
         )
     return {
-        # 检测对象本身的提及率。输入里带品牌时它是核心指标，竞品是其余行。
+        # 检测对象本身的指标。Top1/2/3 指的是对象自己排在该位次的答案数，
+        # 不是「全品类排第一的那个品牌」。
         "target_mention": _ratio(target, den),
+        "top1": _ratio(target_top[1], den),
+        "top2": _ratio(target_top[2], den),
+        "top3": _ratio(target_top[3], den),
         "brand_presence": _ratio(any_brand, den),
         "category_mention": _ratio(category_hit, den),
         "ordered_ratio": _ratio(ordered, den),
+        # 每个位次当前被谁占据，用于「这个位置现在是谁的」。
         "top_brands": top_names,
-        **tops,
+        "rank_leader": leader,
         "ranking": ranking,
     }
 

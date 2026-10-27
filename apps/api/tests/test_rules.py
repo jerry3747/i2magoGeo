@@ -69,18 +69,31 @@ def test_brand_metrics_use_valid_answers_as_denominator():
     assert metrics["ordered_ratio"]["num"] == 2
 
 
-def test_category_top_brand_comes_from_rank_counts():
+def test_category_top_metrics_follow_the_target_not_the_leader():
+    """Top1/2/3 是检测对象自己的位次，不是全品类排第一的那个品牌。"""
     samples = [
-        {"category_hit": True, "mentions": [{"brand_name": "甲", "rank": 1, "is_target": False}, {"brand_name": "乙", "rank": 2, "is_target": False}]},
-        {"category_hit": True, "mentions": [{"brand_name": "甲", "rank": 1, "is_target": False}]},
-        {"category_hit": False, "mentions": []},
+        # 目标排第一
+        {"category_hit": True, "mentions": [{"brand_name": "甲", "rank": 1, "is_target": True}, {"brand_name": "乙", "rank": 2, "is_target": False}]},
+        # 目标只是被提到，未排序
+        {"category_hit": True, "mentions": [{"brand_name": "甲", "rank": None, "is_target": True}, {"brand_name": "丙", "rank": 1, "is_target": False}]},
+        # 没有目标
+        {"category_hit": True, "mentions": [{"brand_name": "乙", "rank": 1, "is_target": False}]},
     ]
     metrics = category_metrics(samples)
-    assert metrics["category_mention"]["num"] == 2
-    assert metrics["brand_presence"]["num"] == 2
-    assert metrics["top_brands"]["top1"] == "甲"
-    assert metrics["top1"]["num"] == 2
+    assert metrics["category_mention"]["num"] == 3
+    assert metrics["brand_presence"]["num"] == 3
+
+    # 目标自己的位次
+    assert metrics["target_mention"]["num"] == 2
+    assert metrics["top1"]["num"] == 1  # 只有第一条目标排第一
+    assert metrics["top2"]["num"] == 0
+    assert metrics["top3"]["num"] == 0
     assert metrics["top1"]["den"] == 3
+
+    # 位次的实际占据者另行给出，不混进目标指标
+    assert metrics["top_brands"]["top1"] == "乙"  # 乙和丙各占一次第一，乙提及更多
+    assert metrics["rank_leader"]["top1"]["brand"] == "乙"
+    assert metrics["rank_leader"]["top1"]["num"] == 1
 
 
 def test_banned_term_is_removed():

@@ -200,11 +200,12 @@ export default function ReportPage() {
             </div>
             {keys.map((key) => {
               const row = compare.metrics[key];
-              const topName = isBrand ? null : topBrands[key];
+              const isTop = key.startsWith("top");
+              const topName = isBrand || isTop ? null : topBrands[key];
               return (
                 <div className="compare-row" key={key}>
                   <span className="name">
-                    {NAMES[key]}
+                    {hasTarget && isTop ? `目标 ${NAMES[key]}` : NAMES[key]}
                     {topName && (
                       <span style={{ color: "var(--ink-4)", marginLeft: 6, fontSize: 12 }}>
                         {topName}
@@ -242,12 +243,15 @@ export default function ReportPage() {
             {keys.map((key) => {
               const box = metrics[key];
               const value = ratio(box as Box);
+              // Top1/2/3 现在是检测对象自己的位次，不能再挂"占据该位次的品牌"。
               const topName = isBrand ? null : topBrands[key];
+              const isTop = key.startsWith("top");
+              const label = hasTarget && isTop ? `目标 ${NAMES[key]}` : NAMES[key];
               return (
                 <div className={key === keys[0] ? "metric hi" : "metric"} key={key}>
                   <b>{percent(box as Box)}</b>
-                  <span>{NAMES[key]}</span>
-                  {topName && (
+                  <span>{label}</span>
+                  {topName && !isTop && (
                     <em className="frac" style={{ color: "var(--ink-3)" }}>
                       {topName}
                     </em>

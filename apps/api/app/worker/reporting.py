@@ -152,16 +152,10 @@ def _advice(slices: dict, verified: list[str]) -> list[dict]:
             or {}
         )
         num, den = box.get("num", 0), box.get("den", 0)
-        # 品类检测里 top1/top3 记的是"排第一的品牌"，不是检测对象自己的位次，
-        # 这里从排行榜取目标行，避免把竞品的位次当成我们的。
-        target_row = next((row for row in metrics.get("ranking") or [] if row.get("is_target")), None)
-        if target_row:
-            top1, top3 = target_row.get("top1_count", 0), target_row.get("top3_count", 0)
-            label = "目标提及"
-        else:
-            top1 = (metrics.get("top1") or {}).get("num", 0)
-            top3 = (metrics.get("top3") or {}).get("num", 0)
-            label = "提及"
+        # top1/top3 已经是检测对象自己的位次，直接用。
+        top1 = (metrics.get("top1") or {}).get("num", 0)
+        top3 = (metrics.get("top3") or {}).get("num", 0)
+        label = "目标提及" if metrics.get("target_mention") else "提及"
         copy = DIMENSION_ADVICE.get(item["name"], DEFAULT_ADVICE)
         head = f"「{item['name']}」{label} {num}/{den}" if den else f"「{item['name']}」没有有效样本"
         if den:
