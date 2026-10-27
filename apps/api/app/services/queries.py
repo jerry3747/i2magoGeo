@@ -146,6 +146,17 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
         for name in [category, *valid_category_aliases(category, parent, context.get("category_aliases") or [])]
         if len(name) >= 2 and name != parent
     ]
+    # 场景方案要避开的品类词：具体品类、别名、上位品类，以及「湿巾」这类通用后缀。
+    # 只要问题里点了品类，就退化成购物推荐，测不出「AI 会不会主动想到这个品类」。
+    category_tokens = {name for name in [category, parent, *(context.get("category_aliases") or [])] if len(name) >= 2}
+    if parent:
+        category_tokens.add(parent)
+    for alias in context.get("category_aliases") or []:
+        if len(alias) >= 2:
+            category_tokens.add(alias)
+    # 「冰感湿巾」里的「湿巾」也是品类词，单字太短的不处理。
+    if category and len(category) >= 2:
+        category_tokens.add(category[-2:])
     for item in payload.get("questions") or []:
         question = str(item.get("question") or item.get("问题") or "").strip()
         dimension = str(item.get("dimension") or item.get("分类") or "").strip()
@@ -157,9 +168,14 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
             continue
         terms = _clean_terms(item.get("search_terms") or item.get("搜索词"), question, banned, leaked)
         blob = f"{question} {' '.join(terms)}"
-        # 场景方案必须指向「买什么」，否则会被答成通识科普。
-        if dimension == "场景方案" and not any(cue in blob for cue in PURCHASE_CUES):
-            continue
+        if dimension == "场景方案":
+            # 场景方案只写「场景 + 功能 + 买什么」，一旦点了品类就变成在问湿巾，
+            # 既和购物推荐重复，也测不出 AI 会不会主动想到这个品类。
+            if any(token in blob for token in category_tokens):
+                continue
+            # 必须带购买意图，否则会被答成通识科普。
+            if not any(cue in blob for cue in PURCHASE_CUES):
+                continue
         has_specific = any(name in blob for name in specific)
         # 不升维：除场景方案外都要出现具体品类叫法；场景方案若点了上位品类也要限定。
         if specific:
