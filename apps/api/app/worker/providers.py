@@ -98,8 +98,14 @@ class DeepSeekProvider:
         settings = get_settings()
         if not settings.deepseek_api_key:
             raise FatalProviderError("missing_api_key")
+        # 用搜索语法限定语言。localization 只是 IP 提示，实际仍会混入日文、
+        # 英文页面；lang: 是引擎层面的过滤，query 里的语法会原样透传。
+        query = search_text
+        if settings.search_lang:
+            suffix = f" lang:{settings.search_lang}"
+            query = search_text[: max(1, 128 - len(suffix))] + suffix
         body = {
-            "query": search_text[:128],
+            "query": query,
             "count": 8,
             "need_content": False,
             "ori_question": question[:128] or None,

@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     # 搜索本地化：产品面向国内市场，用各平台自己的 API 参数把信源拉回国内。
     # DeepSeek 的 /v1/tools/search 用 localization 传一个国内 IP。
     search_localization_ip: str = "114.114.114.114"
+    # DeepSeek 搜索语法 lang:，限定结果语言。localization 只是 IP 提示，
+    # 不限定语言仍会混入日文、英文页面。留空则不追加。
+    search_lang: str = "zh"
     # 元宝 TokenHub 的 web_search_options.user_location。
     search_region: str = "Beijing"
     search_city: str = "Beijing"

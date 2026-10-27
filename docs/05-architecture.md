@@ -92,12 +92,16 @@ awaiting_confirmation → cancelled
 
 | 平台 | 参数 | 作用 |
 | --- | --- | --- |
-| DeepSeek | `/v1/tools/search` 的 `localization` | 传一个国内 IP（`SEARCH_LOCALIZATION_IP`），引擎优先返回本地化结果 |
+| DeepSeek | `localization` + 查询语法 `lang:` | `localization` 传国内 IP 做本地化提示；`lang:zh`（`SEARCH_LANG`）在引擎层限定语言。只有 IP 提示不够，实测仍会混入日文页 |
 | 元宝 | `web_search_options.user_location` | 传 `country=CN` 与城市，检索按国内位置就近 |
 | 豆包 | `Filter.IcpHostOnly` | 只返回有 ICP 备案的国内站点。比列举屏蔽域名可靠——外站列不完 |
 | Kimi / 千问 | 无对应参数 | 背后的搜索引擎本身中文优先，实测信源已是国内站点 |
 
 豆包搜索用的是 Custom 版（`open.feedcoopapi.com`），该版本本身就面向中国大陆市场，Global 版才是海外版。注意 `Filter.BlockHosts` 是「`|`」分隔的字符串（传数组会报 10400），但它是黑名单思路，永远列不全，已改用 `IcpHostOnly` 做白名单准入。
+
+DeepSeek 支持搜索语法：`site:`、`-site:`、`-词`、`-"短语"`、`"精确短语"`、`lang:`、`after:`、`before:`，query 里的语法会原样透传给搜索服务。我们只用 `lang:zh` 限定语言，不列举站点——列站点永远列不全。
+
+注意 `lang:zh` 管的是**语言**不是**地区**：繁体中文的港台站、海外华人电商（hktvmall、weee 等）仍会进来。要压到大陆站点需要另外加 `-site:`，属于黑名单思路，暂不做。
 
 搜索字段比完整问题短时，适配器把问题截到该平台上限，优先在句号、逗号或空格处截断，并同时保存完整问题与实际搜索串。再测使用当初保存的搜索串，不再截一遍，避免两次截断不一致。这是长度适配，不是重新设计问题。
 
