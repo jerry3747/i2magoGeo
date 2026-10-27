@@ -11,6 +11,7 @@
 """
 
 import json
+import re
 
 EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何其他内容。
 
@@ -21,8 +22,6 @@ EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何�
   "results": [
     {
       "id": 1,
-      "category_hit": true 或 false,
-      "reason": "一句中文，说明这条答案是否确实在讨论目标品类",
       "mentions": [
         {"brand_name": "品牌或产品名", "rank": 1 或 2 或 3 或 null, "is_target": true 或 false, "excerpt": "原文里出现该品牌的那句话"}
       ]
@@ -41,7 +40,6 @@ EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何�
 - is_target 为 true 仅当该名字就是目标品牌（含目标品牌的别名和完整产品名）。
 - excerpt 用原文，不改写，不超过 120 字。
 - 某条回答没有提到任何品牌时，该条的 mentions 为空数组。
-- category_hit 表示这一条回答是否确实在围绕目标品类展开；跑到相邻品类、只解释无关概念、或声明无法理解，都算 false。
 """
 
 # 单条答案的上限。DeepSeek 上下文是百万级，160 条 × 2000 字也才 32 万字，
@@ -71,6 +69,23 @@ def _is_target(name: str, llm_flag, targets: set) -> bool:
         return True
     # 目标别名与答案里的写法互为子串时也算目标。
     return any(t and (t in name or name in t) for t in targets)
+
+
+def category_hit_in(text: str, tokens: list[str]) -> bool:
+    """品类命中：答案里出现具体品类或其同义叫法就算命中。
+
+    不用模型判断。模型对同一件事的标准会漂移——实测场景方案里答案明明写了
+    「冰感湿巾」，模型却标成不命中，导致这个维度的品类提及率被压到 2/72。
+    字符串判断可复核、可解释，跨批次也稳定。
+    """
+    blob = re.sub(r"\s+", "", (text or "").lower())
+    if not blob:
+        return False
+    for token in tokens:
+        key = re.sub(r"\s+", "", (token or "").lower())
+        if key and key in blob:
+            return True
+    return False
 
 
 CONSOLIDATE_SYSTEM = """你是品牌名归一器。只输出 JSON，不要输出其他内容。

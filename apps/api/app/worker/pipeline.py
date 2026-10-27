@@ -12,7 +12,7 @@ from app.db import SessionLocal
 from app.models import Cognition, Mention, Query, QuerySet, Report, Sample, Subject, Task, utcnow
 from app.quota import settle
 from app.services.classify import classify_input, decide_intent
-from app.services.extract import consolidate_brand_names, extract_mentions_batch
+from app.services.extract import category_hit_in, consolidate_brand_names, extract_mentions_batch
 from app.services.parse_answer import is_refusal
 from app.services.queries import accept_questions, dimension_counts, valid_category_aliases
 from app.worker.drafting import build_drafts
@@ -429,8 +429,13 @@ async def step_stats(task_id: str, llm) -> None:
         if merged:
             logger.info("品牌名归并 %d 个写法 -> %d 个品牌：%s", len(merged), len(set(merged.values())), merged)
         for sample, mentions in zip(samples, results):
+            # 品类命中改由答案原文判定：出现具体品类或同义叫法就算命中。
+            # 模型自己的 category_hit 会漂移，不同维度标准不一致。
+            hit_tokens = [category, *category_aliases]
+            hit = category_hit_in(sample.answer_text or "", hit_tokens)
             seen_names = set()
             for item in mentions:
+                item["category_hit"] = hit
                 raw_name = item["brand_name"]
                 name = canon.get(raw_name, raw_name) if raw_name else raw_name
                 if name and name in seen_names:
