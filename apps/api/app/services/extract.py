@@ -71,20 +71,44 @@ def _is_target(name: str, llm_flag, targets: set) -> bool:
     return any(t and (t in name or name in t) for t in targets)
 
 
-def category_hit_in(text: str, tokens: list[str]) -> bool:
-    """品类命中：答案里出现具体品类或其同义叫法就算命中。
+# 品类词里常见的功能修饰。「冰感湿巾」拆开是 功能词「冰感」+ 核心词「湿巾」，
+# 答案常写成「冷感湿巾」「冰感降温去汗湿巾」「强调冰感体验的湿巾」，都不是连续整串。
+FUNC_WORDS = ("冰感", "凉感", "冷感", "清凉", "降温", "冰凉", "冰爽", "清凉感", "降暑", "解暑")
 
-    不用模型判断。模型对同一件事的标准会漂移——实测场景方案里答案明明写了
-    「冰感湿巾」，模型却标成不命中，导致这个维度的品类提及率被压到 2/72。
-    字符串判断可复核、可解释，跨批次也稳定。
+
+def _squash(text: str) -> str:
+    return re.sub(r"[\s\u3000]+", "", (text or "").lower())
+
+
+def category_hit_in(text: str, tokens: list[str], window: int = 12) -> bool:
+    """品类命中：答案在讲这个品类就算命中。
+
+    两级判定，都是确定性的、可复核的：
+    1. 原文出现具体品类或任一别名，直接命中；
+    2. 否则看「功能词 + 品类核心词」是否邻近。品类词拆成前段功能词与末两字
+       核心词（冰感湿巾 → 冰感 / 湿巾），答案里两者相距不超过 window 字也算命中。
+       这一步覆盖「冷感湿巾」「冰感降温去汗湿巾」这类换了修饰语或插入词的写法。
     """
-    blob = re.sub(r"\s+", "", (text or "").lower())
+    blob = _squash(text)
     if not blob:
         return False
-    for token in tokens:
-        key = re.sub(r"\s+", "", (token or "").lower())
-        if key and key in blob:
+    keys = [_squash(token) for token in tokens if token]
+    for key in keys:
+        if len(key) >= 2 and key in blob:
             return True
+    cores = {key[-2:] for key in keys if len(key) >= 4}
+    funcs = {key[:-2] for key in keys if len(key) >= 4}
+    funcs.update(FUNC_WORDS)
+    if not cores:
+        return False
+    for core in cores:
+        start = blob.find(core)
+        while start >= 0:
+            left = max(0, start - window)
+            right = min(len(blob), start + len(core) + window)
+            if any(func in blob[left:right] for func in funcs):
+                return True
+            start = blob.find(core, start + 1)
     return False
 
 
