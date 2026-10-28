@@ -118,6 +118,10 @@ def create_detection(body: CreateBody, request: Request):
         try:
             freeze(db, user.id, task.id)
         except ApiError:
+            # 冻结失败不能留下孤儿任务。之前 commit 把 queued 任务也写进去了，
+            # 用户看到「已达上限」的同时，数据库里却多出一个永远跑不起来的任务。
+            task.status = "cancelled"
+            task.finished_at = utcnow()
             log_event(db, user_id=user.id, ip=ip, signal_hash="", action="detect", outcome="reject", reason_code="quota")
             db.commit()
             raise
