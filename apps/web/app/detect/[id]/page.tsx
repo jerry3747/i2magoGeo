@@ -382,7 +382,7 @@ function branchesFor(data: Progress, index: number, live: number): Branch[] {
   }
   if (index === 1) {
     if (!cognition?.category)
-      return [{ title: "正在建立认知", lines: ["正在阅读公开资料，整理品类和禁用词"] }];
+      return [{ title: "正在建立认知", lines: ["正在阅读官网与公开资料，整理行业、主营与禁用词"] }];
     return [
       { title: "具体品类", lines: [cognition.category] },
       cognition.parent_category ? { title: "上位品类", lines: [cognition.parent_category] } : null,
@@ -396,7 +396,7 @@ function branchesFor(data: Progress, index: number, live: number): Branch[] {
   }
   if (index === 2) {
     const queries = data.queries || [];
-    if (!queries.length) return [{ title: "正在构建问题", lines: ["围绕四个维度写无品牌问题"] }];
+    if (!queries.length) return [{ title: "正在构建关键词", lines: ["按维度写不带品牌名的问法，每个意图三条检索变体"] }];
     const groups = new Map<string, string[]>();
     for (const query of queries) {
       const bucket = groups.get(query.cluster) || [];

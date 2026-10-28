@@ -5,7 +5,7 @@ import { Shell } from "../components/Shell";
 export const metadata = {
   title: "i2magoGeo · 生成式引擎诊断台",
   description:
-    "输入官网链接或品类名称，用同一套无品牌问题向 DeepSeek、Kimi、豆包、元宝取样，统计品牌提及率与推荐位次。",
+    "输入官网链接或品类名称，按检测类型构建不带品牌名的泛类问法，向 DeepSeek、Kimi、豆包、元宝、千问取样，统计目标提及率与推荐位次。",
 };
 
 export const viewport = {
