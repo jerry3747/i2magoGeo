@@ -18,6 +18,7 @@ def load_query_prompt() -> str:
     return text[marker:] if marker >= 0 else text
 
 
+
 def _parse_json(content: str) -> dict:
     raw = (content or "").strip()
     fenced = re.search(r"\{.*\}", raw, re.DOTALL)

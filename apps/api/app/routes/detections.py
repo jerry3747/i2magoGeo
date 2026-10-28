@@ -29,6 +29,7 @@ DETAIL = {
     "invalid_json": "内部模型没有返回可解析的结果，可以重试",
     "network": "网络异常，可以重试",
     "no_search": "平台没有返回引用来源，已重试仍失败",
+    "cognition_llm_unavailable": "内部推理模型不可用，无法建立认知，请稍后重试",
 }
 # 平台返回的 HTTP 错误码 → 给用户看的原因
 HTTP_DETAIL = {

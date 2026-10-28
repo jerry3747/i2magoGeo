@@ -16,7 +16,7 @@ from app.services.extract import category_hit_in, consolidate_brand_names, extra
 from app.services.parse_answer import is_refusal
 from app.services.queries import accept_questions, dimension_counts, valid_category_aliases
 from app.worker.drafting import build_drafts
-from app.worker.fetch_site import fetch_site
+from app.worker.fetch_site import deepseek_fetch, fetch_site
 from app.worker.http_retry import FatalProviderError, with_retry
 from app.worker.llm import INTENT_SYSTEM, deepseek_json, load_query_prompt
 from app.worker.providers import default_providers
@@ -155,7 +155,15 @@ async def step_cognition(task_id: str, llm, providers) -> None:
         official = subject.official_url or ""
     finally:
         db.close()
-    site = await fetch_site(official) if detected == "brand" and official else {"ok": False, "text": "", "pages": []}
+
+    site = {"ok": False, "text": "", "pages": []}
+    if detected == "brand" and official:
+        # 品牌检测的官网用 DeepSeek Fetch 渲染，JS 站才能拿到正文。
+        # 抓不到才退回原生 HTTP（对纯文本页够用）。
+        site = await deepseek_fetch(official)
+        if not site.get("ok"):
+            site = await fetch_site(official)
+
     snippets = await _public_snippets(subject_text(db_subject_text(task_id)), providers)
     db = SessionLocal()
     try:
@@ -174,6 +182,10 @@ async def step_cognition(task_id: str, llm, providers) -> None:
             "proof_points 只能来自用户材料和给出的网页摘录。信息不足时写入 assumptions，不要编造资质、销量和客户。",
             _cognition_user(subject, site, snippets),
         )
+        # 认知必须基于真实材料：模型不可用、且既没有官网正文也没有检索摘录时，
+        # 不能往下走——那等于拿空认知去设计问题，后面全白跑。
+        if (not isinstance(model, dict) or model.get("unavailable")) and not (site.get("text") or snippets):
+            raise StepFailed("running_cognition", "cognition_llm_unavailable")
         payload = _merge_cognition(subject, site, snippets, model if isinstance(model, dict) else {"unavailable": True})
         if not (subject.input_text or site.get("text") or snippets):
             raise StepFailed("running_cognition", "no_source_text")
@@ -222,14 +234,20 @@ async def step_queries(task_id: str, llm) -> None:
             task.status = "running_sampling"
             db.commit()
             return
+        subject = db.get(Subject, task.subject_id)
+        detected = subject.detected_type if subject else "category"
         cognition = db.query(Cognition).filter(Cognition.task_id == task.id).one()
         payload = cognition.payload
         subject_id = task.subject_id
         banned = payload.get("banned") or []
     finally:
         db.close()
-    system = load_query_prompt()
+
     target = get_settings().query_target
+    # 品牌与品类检测用同一套不点品牌名的问法——GEO 测的是品牌在泛类问题里
+    # 能否被自然提及，问题里一旦带品牌名，就没有可优化的空间了。
+    # 品牌检测的差别只在认知（官网抓取、目标别名、竞品），问题设计一致。
+    system = load_query_prompt()
     user = (
         f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
         "每条配 3 个同义不同形的搜索词。品牌名不要写进问题和搜索词。"
@@ -251,6 +269,8 @@ async def step_queries(task_id: str, llm) -> None:
                 if item["text"] not in seen:
                     accepted.append(item)
                     seen.add(item["text"])
+
+    counts = dimension_counts(accepted)
     # 模型可能多给，按目标截断，保证「问题数 × 搜索词数 × 平台数 = 采样条数」口径成立。
     accepted = accepted[:target]
     # 下限跟着目标走：目标调小到 12 时，不能再拿 20 这个硬门槛卡住。
@@ -258,7 +278,6 @@ async def step_queries(task_id: str, llm) -> None:
     minimum = min(20, target)
     if len(accepted) < minimum:
         raise StepFailed("running_queries", "not_enough_queries")
-    counts = dimension_counts(accepted)
     logger.info("问题设计完成：%d 条，维度分布 %s", len(accepted), counts)
     db = SessionLocal()
     try:
