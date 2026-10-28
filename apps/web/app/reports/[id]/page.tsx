@@ -13,6 +13,14 @@ type Slice = {
   angle?: string;
   sources?: string[];
   proofs?: string[];
+  /** 平台切片专有：该平台模型自己规划的检索轮次与检索词数量。 */
+  search?: { rounds: number; queries: number; searched_ratio: number };
+};
+
+type SearchTrace = {
+  dimension: string;
+  total: number;
+  queries: Array<{ text: string; count: number }>;
 };
 type Evidence = {
   question: string;
@@ -327,6 +335,11 @@ export default function ReportPage() {
                           .map((box, i) => `T${i + 1} ${box ? String(box.num) : "0"}`)
                           .join(" · ")}
                       </span>
+                      {item.search && (
+                        <span className="mono" title="该平台模型自己规划的检索轮次与检索词数量">
+                          检索 {item.search.rounds} 轮 / {item.search.queries} 词
+                        </span>
+                      )}
                       {!!topRows.length && (
                         <span>
                           前3：{topRows.map((row) => (
@@ -350,6 +363,46 @@ export default function ReportPage() {
               </span>
             ))}
           </p>
+        </section>
+      )}
+
+      {/* 检索留痕：模型自己规划出来的检索词，是 GEO 最直观的证据 */}
+      {!!(report.summary as { search_trace?: SearchTrace[] }).search_trace?.length && (
+        <section className="reveal">
+          <h2>AI 实际怎么搜的</h2>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: -4, marginBottom: 14, maxWidth: "76ch" }}>
+            下面是各平台模型自己写出来的检索词，按维度归拢。判断一个维度为什么缺席，先看它有没有搜到「你这一类内容」。
+          </p>
+          <div style={{ display: "grid", gap: 14 }}>
+            {((report.summary as { search_trace?: SearchTrace[] }).search_trace || []).map((row) => (
+              <div className="panel" key={row.dimension} style={{ marginTop: 0, padding: "14px 16px" }}>
+                <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 550 }}>{row.dimension}</span>
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
+                    {row.queries.length} 条 / 共 {row.total} 次
+                  </span>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {row.queries.map((query) => (
+                    <span
+                      key={query.text}
+                      className="mono"
+                      style={{
+                        fontSize: 11.5,
+                        padding: "3px 9px",
+                        borderRadius: 999,
+                        border: "1px solid var(--line-2)",
+                        color: query.count > 1 ? "var(--ink-2)" : "var(--ink-3)",
+                      }}
+                    >
+                      {query.text}
+                      {query.count > 1 && <span style={{ color: "var(--brand)" }}> ×{query.count}</span>}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

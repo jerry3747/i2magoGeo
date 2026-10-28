@@ -1,12 +1,23 @@
-"""五个平台的官方联网搜索与对话。搜索和生成是两个独立的 API 调用。
+"""五个平台的联网检索与作答。
 
-每个 provider 都是同一组动作：
-  search(search_text, question) -> list[dict]   先拿带 title/url 的信源
-  answer(search_text, question, results) -> dict 再把信源交给 LLM 生成
+采样要还原用户在网页版 agent 里的真实提问：**只把问题交给平台的模型**，
+由它自己判断要不要联网、用哪些检索词、搜几轮，再基于检索结果作答。
 
-浏览器不持有这些密钥。小红书点点只提供对话 API、没有独立搜索接口，不接入。
+取得方式分两种：
+
+1. deepseek / kimi / doubao —— 平台有独立搜索接口，模型支持 function calling。
+   把搜索接口包成 `web_search` 工具交给模型，由模型发起多轮调用，跟网页版里
+   「先规划关键词 → 搜索 → 看结果 → 再补搜」是同一个流程。
+2. qwen / yuanbao —— 检索是模型内置能力，一次调用里完成规划与检索，
+   直接取答案与信源；能拿到检索词就一并记录。
+
+统一入口 `run(question)`，返回：
+    {"text", "citations", "queries", "rounds", "searches", "raw"}
+`searches == 0` 是合法结果：模型判断不需要联网，这时答案仍然保留。
 """
 
+import asyncio
+import json
 import logging
 
 import httpx
@@ -14,38 +25,52 @@ import httpx
 from app.config import get_settings
 from app.worker.http_retry import (
     FatalProviderError,
-    RetryableProviderError,
     normalize_result,
     raise_for_status,
 )
 
-ANSWER_SYSTEM = (
-    "只依据用户消息里给出的资料回答。资料不足就说明资料不足。"
-    "需要推荐时使用有序列表，并从 1 开始编号。"
-    "回答要直接面向问题，不要复述资料编号。"
-    "不要因为这段说明特意提到或避开任何品牌。"
-)
-
-# 千问的联网搜索与生成是一次调用，没有单独的资料块可给，用这套提示词。
-ANSWER_SYSTEM_SEARCH = (
-    "先联网检索，再基于检索到的信息回答。检索不到就说明资料不足，不要编造。"
-    "需要推荐时使用有序列表，并从 1 开始编号。"
-    "回答要直接面向问题。"
-    "不要因为这段说明特意提到或避开任何品牌。"
-)
-
-# TokenHub 的内置搜索由模型自主决定是否触发，必须把「先检索」写死。
-ANSWER_SYSTEM_SEARCH_FORCED = (
-    "必须先联网检索，再基于检索到的信息回答。不要依赖你已有的知识作答。"
-    "检索不到资料就直说资料不足。"
-    "需要推荐时使用有序列表，并从 1 开始编号。"
-    "回答要直接面向问题。"
-    "不要因为这段说明特意提到或避开任何品牌。"
-)
-
-# DeepSeek 的 query 上限 128 字符，搜索语法会原样透传给搜索服务。
 logger = logging.getLogger("i2mago.provider")
+
 QUERY_LIMIT = 128
+# 一次采样最多几轮检索。网页版里 DeepSeek 会搜两轮、中间开页面看，第二轮还能补搜；
+# 再往上收益有限，反而把单条耗时拉到分钟级。
+MAX_STEPS = 4
+CHAT_TIMEOUT = 150
+
+# 交给模型的检索工具。描述按网页版的行为写，不写「必须调用」——
+# 该不该搜由模型判断，这本身就是我们要测量的东西。
+SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": (
+            "联网搜索。涉及公司名单、机构、成立时间、价格、新闻、政策这类实时或本地事实时使用；"
+            "需要覆盖不同角度时可以一次写多个查询，结果不够可以再搜。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "检索词，写成用户会用的自然语言问法"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+TOOL_SYSTEM = (
+    "你在回答用户的问题。先判断是否需要联网检索：需要实时、本地或可核验的事实就先检索，"
+    "检索结果不足以支撑回答时可以再搜一轮。"
+    "需要给名单时用有序列表，从 1 开始编号；不要编造检索不到的信息。"
+    "不要因为这段说明特意提到或避开任何品牌。"
+)
+
+# 千问、元宝的检索在模型内部完成，system 只描述该做什么，不写死「必须先检索」。
+BUILTIN_SEARCH_SYSTEM = (
+    "回答用户的问题。涉及实时、本地或可核验的事实时应当先联网检索，再基于检索到的信息作答；"
+    "不需要检索就直接回答。检索不到就说明资料不足，不要编造。"
+    "需要给名单时用有序列表，从 1 开始编号。"
+    "不要因为这段说明特意提到或避开任何品牌。"
+)
 
 
 def _build_query(search_text: str, lang: str, excludes: list[str]) -> tuple[str, list[str]]:
@@ -66,75 +91,144 @@ def _build_query(search_text: str, lang: str, excludes: list[str]) -> tuple[str,
     return search_text[:room] + suffix, dropped
 
 
-def _sources_block(question: str, results: list[dict]) -> str:
-    lines = [f"问题：{question}", "", "资料："]
+def _citations(results: list[dict]) -> list[dict]:
+    items = []
+    seen = set()
+    for result in results:
+        url = result.get("url") or ""
+        title = result.get("title") or ""
+        if not (url or title):
+            continue
+        key = url or title
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({"title": title, "url": url})
+    return items
+
+
+def _tool_block(results: list[dict]) -> str:
+    """回给模型的检索结果。只给标题、链接和摘要，控制上下文。"""
     if not results:
-        lines.append("没有检索到资料。")
+        return "没有检索到结果。"
+    lines = []
     for index, item in enumerate(results[:8], start=1):
-        snippet = (item.get("snippet") or "")[:400]
+        snippet = (item.get("snippet") or "")[:300]
         lines.append(f"{index}. {item.get('title') or '无标题'} {item.get('url') or ''}\n{snippet}")
     return "\n".join(lines)
 
 
-def _citations(results: list[dict]) -> list[dict]:
-    items = []
-    for result in results:
-        if result.get("url") or result.get("title"):
-            items.append({"title": result.get("title") or "", "url": result.get("url") or ""})
-    return items
+def _queries_of(call: dict) -> list[str]:
+    """从一次工具调用里取出检索词。模型偶尔会塞多个词，一并接住。"""
+    function = call.get("function") or {}
+    raw = function.get("arguments") or "{}"
+    try:
+        args = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(args, dict):
+        return []
+    for key in ("query", "q", "keyword", "search_query"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+    values = args.get("queries")
+    if isinstance(values, list):
+        return [str(item).strip() for item in values if str(item).strip()]
+    return []
 
 
-def _chat_text(payload: dict) -> str:
-    """OpenAI 兼容对话响应的正文。"""
-    choices = payload.get("choices") or [{}]
-    return str((choices[0].get("message") or {}).get("content") or "")
+def _message_of(payload: dict) -> dict:
+    return ((payload.get("choices") or [{}])[0].get("message")) or {}
 
 
-async def _openai_chat(url: str, key: str, model: str, question: str, results: list[dict], extra: dict | None = None) -> dict:
-    body = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": ANSWER_SYSTEM},
-            {"role": "user", "content": _sources_block(question, results)},
-        ],
-        "stream": False,
-    }
-    if extra:
-        body.update(extra)
-    async with httpx.AsyncClient(timeout=90) as client:
-        response = await client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
-    raise_for_status(response)
-    payload = response.json()
+async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> dict:
+    """把问题交给模型，由它自己规划检索词与轮次。
+
+    chat(messages, tools) 由各平台实现；search(query) 是该平台自己的搜索接口。
+    单次检索失败只记日志，不让整条样本失败——网页版也不会因为一个查询失败就停。
+    """
+    messages: list[dict] = [
+        {"role": "system", "content": TOOL_SYSTEM},
+        {"role": "user", "content": question},
+    ]
+    queries: list[str] = []
+    results: list[dict] = []
+    rounds = 0
+    payload: dict = {}
+
+    for step in range(MAX_STEPS):
+        # 轮次之间留点间隔：限流紧的平台（Kimi）连着发会直接 429。
+        if step and step_delay:
+            await asyncio.sleep(step_delay)
+        payload = await chat(messages, [SEARCH_TOOL])
+        message = _message_of(payload)
+        calls = message.get("tool_calls") or []
+        if not calls:
+            return {
+                "text": str(message.get("content") or "").strip(),
+                "citations": _citations(results),
+                "queries": queries,
+                "rounds": rounds,
+                "searches": len(queries),
+                "raw": payload,
+            }
+        rounds += 1
+        # 模型这一轮的 tool_calls 要原样带回去，否则下一轮对不上。
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.get("content") or "",
+                "tool_calls": calls,
+            }
+        )
+        for call in calls:
+            for query in _queries_of(call):
+                if query not in queries:
+                    queries.append(query)
+                try:
+                    hits = await search(query)
+                except Exception as exc:  # 单个查询失败不影响整条样本
+                    logger.warning("检索失败 %s：%s", query[:30], exc)
+                    hits = []
+                results.extend(hits)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id") or "",
+                        "name": "web_search",
+                        "content": _tool_block(hits),
+                    }
+                )
+
+    # 步数用完还没成文：禁掉工具，逼它把已有资料写成答案。
+    payload = await chat(messages, [])
     return {
-        "text": _chat_text(payload),
+        "text": str(_message_of(payload).get("content") or "").strip(),
         "citations": _citations(results),
-        "request_id": str(payload.get("id") or ""),
+        "queries": queries,
+        "rounds": rounds,
+        "searches": len(queries),
         "raw": payload,
     }
 
 
 class DeepSeekProvider:
-    """DeepSeek 自研搜索 + chat completions，同一密钥。"""
+    """DeepSeek：搜索走自研 /v1/tools/search，对话走 chat completions（同一密钥）。"""
 
     name = "deepseek"
 
-    async def search(self, search_text: str, question: str) -> list[dict]:
+    async def search(self, query: str) -> list[dict]:
         settings = get_settings()
         if not settings.deepseek_api_key:
             raise FatalProviderError("missing_api_key")
         # 用搜索语法限定语言与站点。localization 只是 IP 提示，实际仍会混入
         # 日文页和港台、海外华人站；lang: 与 -site: 才是引擎层面的过滤。
         excludes = [item.strip() for item in (settings.search_exclude_sites or "").split(",") if item.strip()]
-        query, dropped = _build_query(search_text, settings.search_lang, excludes)
+        text, dropped = _build_query(query, settings.search_lang, excludes)
         if dropped:
             logger.warning("搜索修饰符超出 128 字符被丢弃：%s", dropped)
-        body = {
-            "query": query,
-            "count": 8,
-            "need_content": False,
-            "ori_question": question[:128] or None,
-        }
-        # 用国内 IP 做本地化提示，引擎会优先返回中文信源。
+        body = {"query": text, "count": 8, "need_content": False}
         if settings.search_localization_ip:
             body["localization"] = settings.search_localization_ip
         async with httpx.AsyncClient(timeout=40) as client:
@@ -146,28 +240,35 @@ class DeepSeekProvider:
         raise_for_status(response)
         return [normalize_result(item) for item in response.json().get("results") or []]
 
-    async def answer(self, search_text: str, question: str, results: list[dict]) -> dict:
+    async def _chat(self, messages: list[dict], tools: list[dict]) -> dict:
         settings = get_settings()
         if not settings.deepseek_api_key:
             raise FatalProviderError("missing_api_key")
-        return await _openai_chat(
-            "https://api.deepseek.com/chat/completions",
-            settings.deepseek_api_key,
-            settings.deepseek_model,
-            question,
-            results,
-        )
+        body = {"model": settings.deepseek_model, "messages": messages, "stream": False}
+        if tools:
+            body["tools"] = tools
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+            response = await client.post(
+                "https://api.deepseek.com/chat/completions",
+                headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
+                json=body,
+            )
+        raise_for_status(response)
+        return response.json()
+
+    async def run(self, question: str) -> dict:
+        return await _tool_loop(self._chat, self.search, question)
 
 
 class KimiProvider:
-    """Kimi 独立搜索 REST + chat completions，同一密钥。
+    """Kimi：搜索走 /v1/tools/search，对话走 chat completions。
 
-    Kimi 的对话接口限流较紧，并发 2 就会 429，这里单平台串行。
+    Kimi 的对话接口限流较紧，并发 2 就会 429，由 CONCURRENCY_KIMI 控制串行。
     """
 
     name = "kimi"
 
-    async def search(self, search_text: str, question: str) -> list[dict]:
+    async def search(self, query: str) -> list[dict]:
         settings = get_settings()
         if not settings.moonshot_api_key:
             raise FatalProviderError("missing_api_key")
@@ -175,34 +276,51 @@ class KimiProvider:
             response = await client.post(
                 "https://api.moonshot.cn/v1/tools/search",
                 headers={"Authorization": f"Bearer {settings.moonshot_api_key}"},
-                json={"text_query": search_text[:128], "limit": 8, "include_content": False},
+                json={"text_query": query[:128], "limit": 8, "include_content": False},
             )
         raise_for_status(response)
         return [normalize_result(item) for item in response.json().get("search_results") or []]
 
-    async def answer(self, search_text: str, question: str, results: list[dict]) -> dict:
+    async def _chat(self, messages: list[dict], tools: list[dict]) -> dict:
         settings = get_settings()
         if not settings.moonshot_api_key:
             raise FatalProviderError("missing_api_key")
-        return await _openai_chat(
-            "https://api.moonshot.cn/v1/chat/completions",
-            settings.moonshot_api_key,
-            settings.kimi_model,
-            question,
-            results,
-        )
+        body = {"model": settings.kimi_model, "messages": messages, "stream": False}
+        if tools:
+            body["tools"] = tools
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+            for attempt in range(3):
+                response = await client.post(
+                    "https://api.moonshot.cn/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.moonshot_api_key}"},
+                    json=body,
+                )
+                # 限流就在这一次调用内退避重试。让外层重跑整条样本的话，
+                # 已经搜过的轮次会全部重发，反而更容易继续 429。
+                if response.status_code == 429 and attempt < 2:
+                    wait = 8 * (attempt + 1)
+                    logger.warning("Kimi 限流，%d 秒后重试（第 %d 次）", wait, attempt + 1)
+                    await asyncio.sleep(wait)
+                    continue
+                break
+        raise_for_status(response)
+        return response.json()
+
+    async def run(self, question: str) -> dict:
+        # Kimi 对话接口限流紧，轮次之间拉开 2 秒。
+        return await _tool_loop(self._chat, self.search, question, step_delay=2.0)
 
 
 class DoubaoProvider:
-    """豆包搜索独立服务 + 方舟 chat completions。搜索与对话是两个密钥、两次调用。
+    """豆包：搜索走 feedcoopapi 独立搜索 API，对话走方舟 OpenAI 兼容端点。
 
-    搜索走 feedcoopapi 的独立搜索 API，不再用 Responses API 的 web_search 工具，
-    避免搜索和生成混在一次调用里。对话用方舟 OpenAI 兼容端点，模型必须已在控制台开通。
+    方舟自带的 web_search 工具要在控制台开通「豆包搜索」才能用（未开通返回
+    AccessDenied），所以这里用工具循环 + 独立搜索接口，行为一致且不依赖开通。
     """
 
     name = "doubao"
 
-    async def search(self, search_text: str, question: str) -> list[dict]:
+    async def search(self, query: str) -> list[dict]:
         settings = get_settings()
         if not settings.doubao_search_api_key:
             raise FatalProviderError("missing_api_key")
@@ -211,7 +329,7 @@ class DoubaoProvider:
                 "https://open.feedcoopapi.com/search_api/web_search",
                 headers={"Authorization": f"Bearer {settings.doubao_search_api_key}"},
                 json={
-                    "Query": search_text[:100],
+                    "Query": query[:100],
                     "SearchType": "web",
                     "Count": 8,
                     "NeedSummary": True,
@@ -246,47 +364,53 @@ class DoubaoProvider:
             )
         return results
 
-    async def answer(self, search_text: str, question: str, results: list[dict]) -> dict:
+    async def _chat(self, messages: list[dict], tools: list[dict]) -> dict:
         settings = get_settings()
         if not settings.ark_api_key:
             raise FatalProviderError("missing_api_key")
         url = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
-        # 方舟的 seed 系列默认开思考，单条要 40–60 秒（推理 token 两千多，正文才两百字）。
-        # 我们只需要一段能抽取品牌的答案，关掉思考后 5 秒左右，正文反而更干净。
-        try:
-            return await _openai_chat(
-                url,
-                settings.ark_api_key,
-                settings.ark_model,
-                question,
-                results,
-                {"thinking": {"type": "disabled"}},
+        body = {
+            "model": settings.ark_model,
+            "messages": messages,
+            "stream": False,
+            # 方舟 seed 系列默认开思考，单条要 40–60 秒（推理 token 两千多，正文才两百字）。
+            # 采样只要一段能抽取品牌的答案，关掉思考后 5 秒左右，正文反而更干净。
+            "thinking": {"type": "disabled"},
+        }
+        if tools:
+            body["tools"] = tools
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+            response = await client.post(
+                url, headers={"Authorization": f"Bearer {settings.ark_api_key}"}, json=body
             )
-        except FatalProviderError as exc:
-            # 换过非 seed 模型时可能不认 thinking 参数，退回默认调用，别让整批采样失败。
-            if exc.code != "http_400":
-                raise
-            logger.warning("豆包不接受 thinking 参数，退回默认调用：%s", settings.ark_model)
-            return await _openai_chat(
-                url, settings.ark_api_key, settings.ark_model, question, results
-            )
+            if response.status_code == 400 and "thinking" in response.text:
+                # 换成非 seed 模型时可能不认 thinking 参数，退回默认调用。
+                logger.warning("豆包不接受 thinking 参数，退回默认调用：%s", settings.ark_model)
+                body.pop("thinking", None)
+                response = await client.post(
+                    url, headers={"Authorization": f"Bearer {settings.ark_api_key}"}, json=body
+                )
+        raise_for_status(response)
+        return response.json()
+
+    async def run(self, question: str) -> dict:
+        return await _tool_loop(self._chat, self.search, question)
 
 
 class YuanbaoProvider:
-    """元宝：腾讯云 TokenHub 的联网搜索已内置进模型，搜索与生成同一次调用。
+    """元宝：TokenHub 的联网搜索内置进模型，搜索与生成同一次调用。
 
     Chat API 加 web_search_options.enable 即开启，来源在 choices[0].message.search_results。
     旧的 SearchPro + 独立对话端点已随原平台迁移下线，不再使用。
-    没有独立搜索端点，search() 恒返回空，来源在 answer() 里一并取回。
     """
 
     name = "yuanbao"
 
-    async def search(self, search_text: str, question: str) -> list[dict]:
-        # 联网搜索已集成进 TokenHub 模型调用，来源随答案一起返回。
+    async def search(self, query: str) -> list[dict]:
+        # 检索在模型内部完成，没有可单独调用的搜索接口。
         return []
 
-    async def answer(self, search_text: str, question: str, results: list[dict]) -> dict:
+    async def run(self, question: str) -> dict:
         settings = get_settings()
         if not settings.hunyuan_api_key:
             raise FatalProviderError("missing_api_key")
@@ -305,7 +429,7 @@ class YuanbaoProvider:
         body = {
             "model": settings.hunyuan_model,
             "messages": [
-                {"role": "system", "content": ANSWER_SYSTEM_SEARCH_FORCED},
+                {"role": "system", "content": BUILTIN_SEARCH_SYSTEM},
                 {"role": "user", "content": question},
             ],
             "web_search_options": options,
@@ -313,8 +437,7 @@ class YuanbaoProvider:
             "reasoning_effort": "no_think",
             "stream": False,
         }
-
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
             response = await client.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {settings.hunyuan_api_key}"},
@@ -322,9 +445,13 @@ class YuanbaoProvider:
             )
         raise_for_status(response)
         payload = response.json()
-        message = ((payload.get("choices") or [{}])[0].get("message")) or {}
+        message = _message_of(payload)
         sources = []
+        queries = []
         for item in (message.get("search_results") or [])[:8]:
+            query = item.get("query")
+            if isinstance(query, str) and query.strip() and query not in queries:
+                queries.append(query.strip())
             sources.append(
                 normalize_result(
                     {
@@ -335,38 +462,34 @@ class YuanbaoProvider:
                     }
                 )
             )
-        # TokenHub 的搜索由模型自主触发。「怎么办」「为什么」这类问题它可能直接
-        # 凭已有知识作答、一次都不检索——这也是用户在这个平台会真实看到的回答，
-        # 所以答案要保留，不能当失败丢掉。没有信源只记一条日志，供排查问题设计。
+        # 检索由模型自主触发。没检索也是用户在这个平台会真实看到的回答，答案保留。
         if not sources:
             logger.warning("元宝未触发检索（答案仍保留）：%s", question[:24])
         return {
             "text": str(message.get("content") or ""),
             "citations": _citations(sources),
-            "sources": sources,
-            "request_id": str(payload.get("id") or ""),
+            "queries": queries,
+            "rounds": 1 if sources else 0,
+            "searches": len(queries) or (1 if sources else 0),
             "raw": payload,
         }
 
 
 class QwenProvider:
-    """千问：联网搜索是模型内置能力，搜索与生成在同一次调用里完成。
+    """千问：联网检索是模型内置能力，搜索与生成在同一次调用里完成。
 
     走 DashScope 协议并开启 enable_search + enable_source，
     响应里的 search_info.search_results 会返回 index/title/url，作为引用来源。
     OpenAI 兼容的 Chat Completions 不返回搜索来源，所以这里不用它。
-    没有独立的搜索端点，search() 恒返回空，来源在 answer() 里一并取回。
     """
 
     name = "qwen"
-    # 千问联网搜索限 15 RPS（账号维度），留出余量。
 
-    async def search(self, search_text: str, question: str) -> list[dict]:
-        # 千问没有独立搜索 API：搜索与生成绑定在一次模型调用里，
-        # 来源随答案一起返回，由 answer() 负责填充。
+    async def search(self, query: str) -> list[dict]:
+        # 千问没有独立搜索 API：检索与生成绑定在一次模型调用里。
         return []
 
-    async def answer(self, search_text: str, question: str, results: list[dict]) -> dict:
+    async def run(self, question: str) -> dict:
         settings = get_settings()
         if not settings.dashscope_api_key:
             raise FatalProviderError("missing_api_key")
@@ -375,7 +498,7 @@ class QwenProvider:
             "model": settings.qwen_model,
             "input": {
                 "messages": [
-                    {"role": "system", "content": ANSWER_SYSTEM_SEARCH},
+                    {"role": "system", "content": BUILTIN_SEARCH_SYSTEM},
                     {"role": "user", "content": question},
                 ]
             },
@@ -383,16 +506,14 @@ class QwenProvider:
                 "enable_search": True,
                 "search_options": {
                     "enable_source": True,
-                    # 不强制检索：让模型自己判断该不该搜，和元宝、以及真实用户
-                    # 在 App 里提问时的行为保持一致。强制检索会把「怎么办」这类
-                    # 方法类问题也硬拉成检索题，答案口径和别的平台对不上。
+                    # 不强制检索：让模型自己判断该不该搜，和用户在千问网页版提问一致。
                     "forced_search": False,
                     "search_strategy": "turbo",
                 },
                 "result_format": "message",
             },
         }
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
             response = await client.post(
                 url,
                 headers={"Authorization": f"Bearer {settings.dashscope_api_key}"},
@@ -404,8 +525,9 @@ class QwenProvider:
             raise FatalProviderError(str(payload.get("code")))
         output = payload.get("output") or {}
         text = ((output.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        info = output.get("search_info") or {}
         sources = []
-        for item in ((output.get("search_info") or {}).get("search_results") or [])[:8]:
+        for item in (info.get("search_results") or [])[:8]:
             sources.append(
                 normalize_result(
                     {
@@ -415,24 +537,27 @@ class QwenProvider:
                     }
                 )
             )
+        queries = []
+        for key in ("queries", "search_queries"):
+            values = info.get(key)
+            if isinstance(values, list):
+                queries = [str(value).strip() for value in values if str(value).strip()]
+                break
         return {
             "text": text,
             "citations": _citations(sources),
-            "sources": sources,
-            "request_id": str(payload.get("request_id") or ""),
+            "queries": queries,
+            "rounds": 1 if sources else 0,
+            "searches": len(queries) or (1 if sources else 0),
             "raw": payload,
         }
 
 
 def default_providers() -> list:
-    """按 .env 的 ENABLED_PLATFORMS 决定启用哪些平台。"""
-    enabled = set(get_settings().platform_names)
-    all_providers = {
-        "deepseek": DeepSeekProvider,
-        "kimi": KimiProvider,
-        "doubao": DoubaoProvider,
-        "yuanbao": YuanbaoProvider,
-        "qwen": QwenProvider,
-    }
-    return [factory() for name, factory in all_providers.items() if name in enabled]
-
+    return [
+        DeepSeekProvider(),
+        KimiProvider(),
+        DoubaoProvider(),
+        YuanbaoProvider(),
+        QwenProvider(),
+    ]

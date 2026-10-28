@@ -162,6 +162,9 @@ class Sample(Base):
     variant: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16))
     search_raw: Mapped[list] = mapped_column(JSONB, default=list)
+    # 模型自己规划出来的检索词与轮次。agentic 采样才填，旧样本为空。
+    search_queries: Mapped[list] = mapped_column(JSONB, default=list)
+    search_rounds: Mapped[int] = mapped_column(Integer, default=0)
     answer_text: Mapped[str] = mapped_column(Text, default="")
     citations: Mapped[list] = mapped_column(JSONB, default=list)
     provider_request_id: Mapped[str] = mapped_column(String(128), default="")

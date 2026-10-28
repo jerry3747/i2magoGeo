@@ -36,6 +36,8 @@ def _valid_samples(db, task: Task) -> list[dict]:
                 "proofs": query.proof_points or [],
                 "sources": query.content_sources or [],
                 "citations": sample.citations or [],
+                "search_queries": list(sample.search_queries or []),
+                "search_rounds": int(sample.search_rounds or 0),
                 "category_hit": category_hit,
                 "reason": reason,
                 "mentions": [
@@ -63,10 +65,51 @@ def _slices(samples: list[dict], template: str) -> dict:
                 item["angle"] = group[0].get("angle") or ""
                 item["sources"] = group[0].get("sources") or []
                 item["proofs"] = group[0].get("proofs") or []
+            if key == "provider" and group:
+                # 这个平台平均搜几轮、用几个词、多少比例的样本真的触发了检索。
+                searched = [row for row in group if row.get("search_rounds")]
+                item["search"] = {
+                    "rounds": round(sum(row.get("search_rounds") or 0 for row in group) / len(group), 1),
+                    "queries": round(sum(len(row.get("search_queries") or []) for row in group) / len(group), 1),
+                    "searched_ratio": round(len(searched) / len(group), 3),
+                }
             values.append(item)
         return values
 
     return {"providers": pack("provider"), "clusters": pack("cluster"), "intents": pack("intent"), "stages": pack("funnel_stage")}
+
+
+def _search_trace(samples: list[dict]) -> list[dict]:
+    """按维度汇总模型实际用过的检索词。
+
+    GEO 最有说服力的一条证据：AI 搜的那些词里，压根没有你。所以这里保留原话，
+    只做计数，不改写。
+    """
+    buckets: dict[str, dict[str, int]] = {}
+    order: list[str] = []
+    for sample in samples:
+        dimension = sample.get("cluster") or ""
+        if dimension not in buckets:
+            buckets[dimension] = {}
+            order.append(dimension)
+        for query in sample.get("search_queries") or []:
+            text = str(query or "").strip()
+            if text:
+                buckets[dimension][text] = buckets[dimension].get(text, 0) + 1
+    trace = []
+    for dimension in order:
+        counted = buckets[dimension]
+        top = sorted(counted.items(), key=lambda item: (-item[1], item[0]))[:8]
+        if not top:
+            continue
+        trace.append(
+            {
+                "dimension": dimension,
+                "queries": [{"text": text, "count": count} for text, count in top],
+                "total": sum(counted.values()),
+            }
+        )
+    return trace
 
 
 def _evidence(samples: list[dict], template: str) -> list[dict]:
@@ -328,6 +371,7 @@ def finish_report(db, task: Task, template: str, verified: list[str], baseline: 
         "metrics": metrics,
         "slices": slices,
         "opportunities": _opportunities(samples),
+        "search_trace": _search_trace(samples),
         "evidence": _evidence(samples, template),
         "query_set_version": _version(db, task),
     }

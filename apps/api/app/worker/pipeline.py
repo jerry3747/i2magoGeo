@@ -374,23 +374,22 @@ async def step_sampling(task_id: str, providers) -> None:
         queries = db.query(Query).filter(Query.query_set_id == task.query_set_id).order_by(Query.position).all()
         pending = []
         for query in queries:
-            # 每个问题有多个搜索词，逐条采样，用 variant 区分。
-            terms = query.search_texts or [query.search_text]
-            for variant, term in enumerate(terms):
-                for provider in providers:
-                    existing = (
-                        db.query(Sample)
-                        .filter(
-                            Sample.task_id == task.id,
-                            Sample.query_id == query.id,
-                            Sample.provider == provider.name,
-                            Sample.variant == variant,
-                        )
-                        .first()
+            # 一个问题是"用户真实问了一次"，只采一次。检索词交给平台模型自己规划，
+            # 不再用问题集里的三个变体——那三个变体只作为内容团队的关键词资产保留。
+            for provider in providers:
+                existing = (
+                    db.query(Sample)
+                    .filter(
+                        Sample.task_id == task.id,
+                        Sample.query_id == query.id,
+                        Sample.provider == provider.name,
+                        Sample.variant == 0,
                     )
-                    if existing and existing.status == "succeeded":
-                        continue
-                    pending.append((query.id, query.text, term, provider.name, variant))
+                    .first()
+                )
+                if existing and existing.status == "succeeded":
+                    continue
+                pending.append((query.id, query.text, provider.name))
         task_pk = task.id
     finally:
         db.close()
@@ -401,32 +400,40 @@ async def step_sampling(task_id: str, providers) -> None:
     settings = get_settings()
     buckets: dict[str, list] = {}
     for item in pending:
-        buckets.setdefault(item[3], []).append(item)
+        buckets.setdefault(item[2], []).append(item)
 
-    async def run_one(query_id, question, search_text, provider_name, variant) -> None:
+    async def run_one(query_id, question, provider_name) -> None:
         provider = provider_map[provider_name]
         started = time.monotonic()
         try:
-            results = await with_retry(lambda: provider.search(search_text, question))
-            answer = await with_retry(lambda: provider.answer(search_text, question, results))
+            # 只把问题交给平台：要不要联网、搜什么词、搜几轮，由它的模型决定。
+            answer = await with_retry(lambda: provider.run(question))
             text = (answer.get("text") or "").strip()
+            results = answer.get("citations") or []
+            queries = answer.get("queries") or []
+            rounds = int(answer.get("rounds") or 0)
             cost = time.monotonic() - started
-            # 没拿到任何检索来源：答案照收，但这个平台的检索没被触发。
-            # 通常说明问题写成了「怎么办」这类咨询型，模型凭已有知识就答了。
-            if not (results or answer.get("citations")):
+            # 没触发检索：答案照收。这既可能是问题写成咨询型，也可能是平台判断
+            # 无需联网——两种情况都是用户真实会看到的回答。
+            if not rounds:
                 logger.warning("%s 未触发检索，答案仍保留 %.1fs | %s", provider_name, cost, question[:20])
-            if is_refusal(text):
-                _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal", variant)
-            else:
-                _save_sample(task_pk, query_id, provider_name, "succeeded", results, text, answer, "", variant)
-            logger.info("%s 单条 %.1fs | %s", provider_name, cost, question[:20])
+            _save_sample(
+                task_pk, query_id, provider_name,
+                "failed" if is_refusal(text) else "succeeded",
+                results, text, answer, "refusal" if is_refusal(text) else "",
+                0, queries, rounds,
+            )
+            logger.info(
+                "%s %d 轮 %d 词 %d 源 %.1fs | %s",
+                provider_name, rounds, len(queries), len(results), cost, question[:20],
+            )
         except FatalProviderError as exc:
-            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code, variant)
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code, 0, [], 0)
             logger.warning("%s 失败 %s %.1fs | %s", provider_name, exc.code, time.monotonic() - started, question[:20])
         except Exception as exc:
             # RetryableProviderError 自带 code（timeout / no_search 等），保留具体原因。
             code = getattr(exc, "code", "") or "provider_failed"
-            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code, variant)
+            _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code, 0, [], 0)
             logger.warning("%s 失败 %s %.1fs | %s", provider_name, code, time.monotonic() - started, question[:20])
 
     async def run_provider(provider_name: str, items: list) -> None:
@@ -452,7 +459,10 @@ async def step_sampling(task_id: str, providers) -> None:
         db.close()
 
 
-def _save_sample(task_id, query_id, provider, status, results, text, answer, error_code, variant=0) -> None:
+def _save_sample(
+    task_id, query_id, provider, status, results, text, answer, error_code,
+    variant=0, queries=None, rounds=0,
+) -> None:
     db = SessionLocal()
     try:
         row = (
@@ -479,6 +489,9 @@ def _save_sample(task_id, query_id, provider, status, results, text, answer, err
         row.search_raw = results or (answer or {}).get("sources") or []
         row.answer_text = text or ""
         row.citations = (answer or {}).get("citations") or []
+        # 模型自己用的检索词与轮次，报告里要展示「AI 实际怎么搜的」。
+        row.search_queries = queries or []
+        row.search_rounds = int(rounds or 0)
         row.provider_request_id = str((answer or {}).get("request_id") or "")[:128]
         row.error_code = error_code or ""
         db.commit()
