@@ -109,6 +109,13 @@ def _is_commerce(cluster: str, text: str) -> bool:
 DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知")
 # 每个维度的最低条数。提示词里也有同样约束，这里做兜底校验。
 DIMENSION_FLOOR = {"购物推荐": 8, "场景方案": 8, "问题解决": 5, "品类认知": 3}
+
+# 品牌检测的四个维度，全部按「用户什么情况下会想要一串品牌名」划分：
+# 直接要清单、带人群或场合、带预算、带顾虑或在比类型。
+# 品牌检测不复用品类检测的维度——那四个是为「把一个品类卖出去」设计的，
+# 测不出品牌在泛类问题里的可见度。
+BRAND_DIMENSIONS = ("品类推荐", "人群场景", "价位选择", "疑虑对比")
+BRAND_DIMENSION_FLOOR = {"品类推荐": 5, "人群场景": 3, "价位选择": 3, "疑虑对比": 4}
 SEARCH_VARIANTS = 3
 # 场景方案必须带购买意图，否则 AI 会答成通识科普，品牌必然缺席。
 PURCHASE_CUES = (
@@ -219,6 +226,71 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
         if len(accepted) >= target:
             break
     return accepted, leaked
+
+
+def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tuple[list[dict], list[str]]:
+    """解析品牌检测的问题集，返回通过的问题与命中的禁用词。
+
+    与品类检测的两处不同：
+    1. 维度不同（品类推荐 / 人群场景 / 价位选择 / 疑虑对比）。
+    2. 每条都必须锚定具体品类——品牌是被测对象，品类是锚。没有品类锚，
+       答案里出现品牌也无法归因到这个品类上。
+    「问题不带品牌名」这条两者一致：带了品牌名，AI 必然谈到它，测不出泛类可见度。
+    """
+    leaked: list[str] = []
+    seen: set[str] = set()
+    accepted: list[dict] = []
+    context = payload.get("brand_context") or {}
+    parent = str(context.get("parent_category") or "")
+    category = str(context.get("category") or "")
+    specific = [
+        name
+        for name in [category, *valid_category_aliases(category, parent, context.get("category_aliases") or [])]
+        if len(name) >= 2 and name != parent
+    ]
+    for item in payload.get("questions") or []:
+        question = str(item.get("question") or "").strip()
+        dimension = str(item.get("dimension") or "").strip()
+        if not question or dimension not in BRAND_DIMENSIONS:
+            continue
+        hit = _banned_hit(question, banned)
+        if hit:
+            leaked.append(hit)
+            continue
+        terms = _clean_terms(item.get("search_terms"), question, banned, leaked)
+        blob = f"{question} {' '.join(terms)}"
+        # 锚定品类：只写「第一次买刮胡子的东西」这种，答案没法归到这个品类。
+        if specific and not any(name in blob for name in specific):
+            continue
+        key = normalize_query(question)
+        if key in seen:
+            continue
+        seen.add(key)
+        accepted.append(
+            {
+                "cluster": dimension,
+                "text": question,
+                "search_text": terms[0],
+                "search_texts": terms,
+                "intent": dimension,
+                "funnel_stage": "",
+                "desired_mention_angle": "",
+                "proof_points": [],
+                "content_sources": [],
+                "platform_fit": [],
+            }
+        )
+        if len(accepted) >= target:
+            break
+    return accepted, leaked
+
+
+def brand_dimension_counts(accepted: list[dict]) -> dict[str, int]:
+    counts = {name: 0 for name in BRAND_DIMENSIONS}
+    for item in accepted:
+        if item["cluster"] in counts:
+            counts[item["cluster"]] += 1
+    return counts
 
 
 def dimension_counts(accepted: list[dict]) -> dict[str, int]:

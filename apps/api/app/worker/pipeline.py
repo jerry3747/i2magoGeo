@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 from urllib.parse import urlparse
 
@@ -14,11 +15,22 @@ from app.quota import settle
 from app.services.classify import classify_input, decide_intent
 from app.services.extract import category_hit_in, consolidate_brand_names, extract_mentions_batch
 from app.services.parse_answer import is_refusal
-from app.services.queries import accept_questions, dimension_counts, valid_category_aliases
+from app.services.queries import (
+    accept_brand_questions,
+    accept_questions,
+    brand_dimension_counts,
+    dimension_counts,
+    valid_category_aliases,
+)
 from app.worker.drafting import build_drafts
 from app.worker.fetch_site import deepseek_fetch, fetch_site
 from app.worker.http_retry import FatalProviderError, with_retry
-from app.worker.llm import INTENT_SYSTEM, deepseek_json, load_query_prompt
+from app.worker.llm import (
+    INTENT_SYSTEM,
+    deepseek_json,
+    load_brand_query_prompt,
+    load_query_prompt,
+)
 from app.worker.providers import default_providers
 from app.worker.reporting import finish_report
 
@@ -257,33 +269,59 @@ async def step_queries(task_id: str, llm) -> None:
         db.close()
 
     target = get_settings().query_target
-    # 品牌与品类检测用同一套不点品牌名的问法——GEO 测的是品牌在泛类问题里
-    # 能否被自然提及，问题里一旦带品牌名，就没有可优化的空间了。
-    # 品牌检测的差别只在认知（官网抓取、目标别名、竞品），问题设计一致。
-    system = load_query_prompt()
-    user = (
-        f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
-        "每条配 3 个同义不同形的搜索词。品牌名不要写进问题和搜索词。"
-        "除场景方案外，其余维度必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
-        + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions", "industry", "main_business", "strengths") if payload.get(key)})
-    )
-    raw = await llm(system, user)
-    if not isinstance(raw, dict) or raw.get("unavailable"):
-        raise StepFailed("running_queries", "missing_api_key")
-    accepted, _leaked = accept_questions(raw, banned, target)
-    rounds = 0
-    while len(accepted) < target and rounds < 2:
-        rounds += 1
-        extra = await llm(system, user + "\n已有问题不要重复，只补充不足的问句。\n" + "\n".join(item["text"] for item in accepted))
-        if isinstance(extra, dict) and not extra.get("unavailable"):
-            more, _leaked_more = accept_questions(extra, banned, target)
-            seen = {item["text"] for item in accepted}
-            for item in more:
-                if item["text"] not in seen:
-                    accepted.append(item)
-                    seen.add(item["text"])
-
-    counts = dimension_counts(accepted)
+    # 品牌与品类检测的问题都不带品牌名——GEO 测的是品牌在泛类问题里能否被
+    # 自然提及，问题里一旦带品牌名，AI 必然谈到它，就没有可优化的空间了。
+    # 但两者的维度不同：品牌检测要回答「用户在什么问法下会想要一串品牌名」，
+    # 品类检测要回答「这个品类里谁在卖」。所以各用一套提示词与校验。
+    if detected == "brand":
+        system = load_brand_query_prompt()
+        user = (
+            f"请生成 {target} 条不带品牌名的泛类问题，落在品类推荐、人群场景、价位选择、疑虑对比四个维度。"
+            "每条配 3 个同义不同形的完整问句作为搜索词。"
+            "不得出现品牌名、公司名、产品名、型号、独有卖点，也不得出现竞品品牌名。"
+            "每条问题都要出现具体品类，不能只写上位品类。\n"
+            + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "industry", "main_business", "strengths") if payload.get(key)})
+        )
+        raw = await llm(system, user)
+        if not isinstance(raw, dict) or raw.get("unavailable"):
+            raise StepFailed("running_queries", "missing_api_key")
+        accepted, _leaked = accept_brand_questions(raw, banned, target)
+        rounds = 0
+        while len(accepted) < target and rounds < 2:
+            rounds += 1
+            extra = await llm(system, user + "\n已有问题不要重复，只补充不足的问句。\n" + "\n".join(item["text"] for item in accepted))
+            if isinstance(extra, dict) and not extra.get("unavailable"):
+                more, _leaked_more = accept_brand_questions(extra, banned, target)
+                seen = {item["text"] for item in accepted}
+                for item in more:
+                    if item["text"] not in seen:
+                        accepted.append(item)
+                        seen.add(item["text"])
+        counts = brand_dimension_counts(accepted)
+    else:
+        system = load_query_prompt()
+        user = (
+            f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
+            "每条配 3 个同义不同形的搜索词。品牌名不要写进问题和搜索词。"
+            "除场景方案外，其余维度必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
+            + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions", "industry", "main_business", "strengths") if payload.get(key)})
+        )
+        raw = await llm(system, user)
+        if not isinstance(raw, dict) or raw.get("unavailable"):
+            raise StepFailed("running_queries", "missing_api_key")
+        accepted, _leaked = accept_questions(raw, banned, target)
+        rounds = 0
+        while len(accepted) < target and rounds < 2:
+            rounds += 1
+            extra = await llm(system, user + "\n已有问题不要重复，只补充不足的问句。\n" + "\n".join(item["text"] for item in accepted))
+            if isinstance(extra, dict) and not extra.get("unavailable"):
+                more, _leaked_more = accept_questions(extra, banned, target)
+                seen = {item["text"] for item in accepted}
+                for item in more:
+                    if item["text"] not in seen:
+                        accepted.append(item)
+                        seen.add(item["text"])
+        counts = dimension_counts(accepted)
     # 模型可能多给，按目标截断，保证「问题数 × 搜索词数 × 平台数 = 采样条数」口径成立。
     accepted = accepted[:target]
     # 下限跟着目标走：目标调小到 12 时，不能再拿 20 这个硬门槛卡住。
@@ -360,20 +398,25 @@ async def step_sampling(task_id: str, providers) -> None:
 
     async def run_one(query_id, question, search_text, provider_name, variant) -> None:
         provider = provider_map[provider_name]
+        started = time.monotonic()
         try:
             results = await with_retry(lambda: provider.search(search_text, question))
             answer = await with_retry(lambda: provider.answer(search_text, question, results))
             text = (answer.get("text") or "").strip()
+            cost = time.monotonic() - started
             if is_refusal(text):
                 _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal", variant)
             else:
                 _save_sample(task_pk, query_id, provider_name, "succeeded", results, text, answer, "", variant)
+            logger.info("%s 单条 %.1fs | %s", provider_name, cost, question[:20])
         except FatalProviderError as exc:
             _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, exc.code, variant)
+            logger.warning("%s 失败 %s %.1fs | %s", provider_name, exc.code, time.monotonic() - started, question[:20])
         except Exception as exc:
             # RetryableProviderError 自带 code（timeout / no_search 等），保留具体原因。
             code = getattr(exc, "code", "") or "provider_failed"
             _save_sample(task_pk, query_id, provider_name, "failed", [], "", {}, code, variant)
+            logger.warning("%s 失败 %s %.1fs | %s", provider_name, code, time.monotonic() - started, question[:20])
 
     async def run_provider(provider_name: str, items: list) -> None:
         """单个平台内部：按该平台配置的并发数跑完自己那批问题。"""

@@ -250,13 +250,26 @@ class DoubaoProvider:
         settings = get_settings()
         if not settings.ark_api_key:
             raise FatalProviderError("missing_api_key")
-        return await _openai_chat(
-            "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
-            settings.ark_api_key,
-            settings.ark_model,
-            question,
-            results,
-        )
+        url = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        # 方舟的 seed 系列默认开思考，单条要 40–60 秒（推理 token 两千多，正文才两百字）。
+        # 我们只需要一段能抽取品牌的答案，关掉思考后 5 秒左右，正文反而更干净。
+        try:
+            return await _openai_chat(
+                url,
+                settings.ark_api_key,
+                settings.ark_model,
+                question,
+                results,
+                {"thinking": {"type": "disabled"}},
+            )
+        except FatalProviderError as exc:
+            # 换过非 seed 模型时可能不认 thinking 参数，退回默认调用，别让整批采样失败。
+            if exc.code != "http_400":
+                raise
+            logger.warning("豆包不接受 thinking 参数，退回默认调用：%s", settings.ark_model)
+            return await _openai_chat(
+                url, settings.ark_api_key, settings.ark_model, question, results
+            )
 
 
 class YuanbaoProvider:
@@ -300,6 +313,7 @@ class YuanbaoProvider:
             "reasoning_effort": "no_think",
             "stream": False,
         }
+
         async with httpx.AsyncClient(timeout=120) as client:
             response = await client.post(
                 f"{base}/chat/completions",
