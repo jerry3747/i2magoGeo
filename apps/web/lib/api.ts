@@ -41,12 +41,51 @@ export async function fingerprint() {
   };
 }
 
+/**
+ * 稳定摘要，64 位十六进制。
+ *
+ * crypto.subtle 只在安全上下文（https 或 localhost）里存在。用局域网地址
+ * http://192.168.x.x 打开页面时它是 undefined，登录会直接抛
+ * 「Cannot read properties of undefined (reading 'digest')」。
+ * 这种情况退回家用哈希，同一个输入仍然得到同一个值，设备指纹照常稳定。
+ */
 async function digest(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(hash))
-    .map((item) => item.toString(16).padStart(2, "0"))
-    .join("");
+  if (globalThis.crypto?.subtle) {
+    const bytes = new TextEncoder().encode(value);
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(hash))
+      .map((item) => item.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return fallbackDigest(value);
+}
+
+function fallbackDigest(value: string) {
+  const parts: string[] = [];
+  for (let seed = 0; seed < 8; seed += 1) {
+    let hash = (0x811c9dc5 ^ Math.imul(seed + 1, 0x9e3779b9)) >>> 0;
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    parts.push(hash.toString(16).padStart(8, "0"));
+  }
+  return parts.join("");
+}
+
+/** randomUUID 同样只在安全上下文可用，局域网用 http 访问时要兜底。 */
+export function uuid(): string {
+  // 类型声明里 randomUUID 总是存在，实际运行时不安全上下文可能没有，用运行时判断。
+  const bag = globalThis.crypto as { randomUUID?: () => string } | undefined;
+  if (bag && typeof bag.randomUUID === "function") return bag.randomUUID();
+  const hex = "0123456789abcdef";
+  let out = "";
+  for (let index = 0; index < 36; index += 1) {
+    if (index === 8 || index === 13 || index === 18 || index === 23) out += "-";
+    else if (index === 14) out += "4";
+    else out += hex[Math.floor(Math.random() * 16)];
+  }
+  return out;
 }
 
 export function percent(box?: { num: number; den: number } | null) {

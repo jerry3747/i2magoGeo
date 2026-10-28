@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, fingerprint } from "../lib/api";
+import { api, fingerprint, uuid } from "../lib/api";
 import { CaptchaField } from "../components/CaptchaField";
 
 const PENDING = "i2mago.pending";
@@ -123,7 +123,7 @@ export default function HomePage() {
       const kind = text.trim().toLowerCase().startsWith("http://") || text.trim().toLowerCase().startsWith("https://") ? "brand" : "category";
       const created = await api<{ id: string }>("/api/detections", {
         method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
+        headers: { "Idempotency-Key": uuid() },
         body: JSON.stringify({
           input_text: text.trim(),
           client_type: kind,
