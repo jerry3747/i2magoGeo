@@ -382,7 +382,10 @@ class QwenProvider:
                 "enable_search": True,
                 "search_options": {
                     "enable_source": True,
-                    "forced_search": True,
+                    # 不强制检索：让模型自己判断该不该搜，和元宝、以及真实用户
+                    # 在 App 里提问时的行为保持一致。强制检索会把「怎么办」这类
+                    # 方法类问题也硬拉成检索题，答案口径和别的平台对不上。
+                    "forced_search": False,
                     "search_strategy": "turbo",
                 },
                 "result_format": "message",
