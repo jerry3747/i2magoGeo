@@ -571,10 +571,14 @@ async def step_report(task_id: str) -> None:
             baseline = db.query(Report).filter(Report.task_id == baseline_task.id).first()
             template = "brand" if subject.detected_type == "brand" else "category"
         verified = [item.get("text") for item in payload.get("evidence") or [] if item.get("verified") and item.get("text")]
+        # 检测对象名：品类检测用用户输入的原词（「博朗剃须刀」），品牌检测的输入
+        # 是官网链接，用认知出的品牌名（「i2mago」），否则内容规划会拿网址当标题。
+        is_brand = subject.detected_type == "brand"
+        object_name = (
+            payload.get("display_name") if is_brand else payload.get("input_text")
+        ) or payload.get("input_text") or payload.get("display_name") or ""
         target = {
-            # name 用用户输入的原词。display_name 是规范化后的品类名（可能只有
-            # 「冰感湿巾」），拿它当对象名会丢掉品牌，报告和建议里都会读错。
-            "name": str(payload.get("input_text") or payload.get("display_name") or ""),
+            "name": str(object_name),
             "display_name": str(payload.get("display_name") or (subject.display_name if subject else "") or ""),
             "input_text": str(payload.get("input_text") or ""),
             "category": str(payload.get("category") or ""),

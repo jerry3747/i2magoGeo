@@ -11,7 +11,12 @@
 """
 
 import json
+import logging
 import re
+
+from app.worker.http_retry import FatalProviderError
+
+logger = logging.getLogger("i2mago.extract")
 
 EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何其他内容。
 
@@ -268,12 +273,10 @@ def _normalize(
     return mentions
 
 
-async def extract_mentions_batch(
+async def _extract_once(
     llm, answers: list[str], targets: list[str], category: str, category_aliases: list[str]
 ) -> list[list[dict]] | None:
-    """一次调用抽取多条答案。返回与 answers 等长的结果，模型不可用或输出非法时返回 None。"""
-    if not answers:
-        return []
+    """一次调用抽取这批复述里的所有答案。返回与 answers 等长的结果。"""
     result = await llm(EXTRACT_SYSTEM, _batch_user(answers, targets, category, category_aliases))
     if not isinstance(result, dict) or result.get("unavailable"):
         return None
@@ -318,3 +321,29 @@ async def extract_mentions_batch(
         output.append(_normalize(mentions, target_set, category_hit, reason, answer, tokens))
     return output
 
+async def extract_mentions_batch(
+    llm, answers: list[str], targets: list[str], category: str, category_aliases: list[str]
+) -> list[list[dict]] | None:
+    """抽取全部答案的提及，返回与 answers 等长的结果。
+
+    先按整批一次调用（和原来一样，短答案的品类检测仍是一次请求）。
+    模型偶尔会吐出非法 JSON——批量一大、输出十几万字时就容易在某些引号上断掉。
+    这时把这一批拆成两半各自重试，直到每条能解析；拆到单条还失败才算这一步失败。
+    拆分后每组独立编号、结果按顺序拼回，所以顺序与 answers 一致。
+    """
+    if not answers:
+        return []
+
+    async def run(part: list[str]) -> list[list[dict]] | None:
+        try:
+            return await _extract_once(llm, part, targets, category, category_aliases)
+        except FatalProviderError as exc:
+            if exc.code != "invalid_json" or len(part) < 2:
+                raise
+            mid = len(part) // 2
+            logger.warning("抽取返回非法 JSON，拆成 %d + %d 条重试", mid, len(part) - mid)
+            left = await run(part[:mid])
+            right = await run(part[mid:])
+            return left + right
+
+    return await run(answers)
