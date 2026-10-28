@@ -110,12 +110,37 @@ DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知")
 # 每个维度的最低条数。提示词里也有同样约束，这里做兜底校验。
 DIMENSION_FLOOR = {"购物推荐": 8, "场景方案": 8, "问题解决": 5, "品类认知": 3}
 
-# 品牌检测的四个维度，全部按「用户什么情况下会想要一串品牌名」划分：
-# 直接要清单、带人群或场合、带预算、带顾虑或在比类型。
-# 品牌检测不复用品类检测的维度——那四个是为「把一个品类卖出去」设计的，
-# 测不出品牌在泛类问题里的可见度。
-BRAND_DIMENSIONS = ("品类推荐", "人群场景", "价位选择", "疑虑对比")
-BRAND_DIMENSION_FLOOR = {"品类推荐": 5, "人群场景": 3, "价位选择": 3, "疑虑对比": 4}
+# 品牌检测的四个维度。品牌检测问的是「想找一家公司/一个牌子时会不会想到我们」，
+# 不是「这个产品买哪个参数」，所以维度不复用品类检测那套（购物推荐/场景方案/
+# 问题解决/品类认知），也不设价位、疑虑这类产品向维度。
+BRAND_DIMENSIONS = ("地域榜单", "行业实力", "需求匹配", "选型对比")
+BRAND_DIMENSION_FLOOR = {"地域榜单": 4, "行业实力": 4, "需求匹配": 4, "选型对比": 3}
+
+# 锚定用的后缀。「品牌营销公司」去掉「公司」后，「广州做品牌营销比较厉害的公司」
+# 这种问法才算命中，否则只认整串叫法，会把用户真实问法全过滤掉。
+_ANCHOR_SUFFIXES = ("服务公司", "服务商", "服务", "公司", "企业", "团队", "机构")
+
+
+def _anchor_tokens(names: list[str]) -> set[str]:
+    tokens: set[str] = set()
+    for raw in names:
+        name = str(raw or "").strip()
+        if len(name) < 2:
+            continue
+        tokens.add(name)
+        for suffix in _ANCHOR_SUFFIXES:
+            if name.endswith(suffix) and len(name) - len(suffix) >= 2:
+                tokens.add(name[: -len(suffix)])
+                break
+    return tokens
+
+
+# 品牌检测不设计产品问题。这些词一出现，问的就是产品的价格、参数、使用，
+# 属于产品检测的范围，测不出「找谁」这件事。
+_PRODUCT_DETAIL_TERMS = (
+    "多少钱", "价格", "价位", "性价比", "参数", "型号", "功率", "续航", "充电",
+    "材质", "重量", "尺寸", "配件", "维修", "保修", "售后", "寿命", "清洗", "保养",
+)
 SEARCH_VARIANTS = 3
 # 场景方案必须带购买意图，否则 AI 会答成通识科普，品牌必然缺席。
 PURCHASE_CUES = (
@@ -231,10 +256,10 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
 def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tuple[list[dict], list[str]]:
     """解析品牌检测的问题集，返回通过的问题与命中的禁用词。
 
-    与品类检测的两处不同：
-    1. 维度不同（品类推荐 / 人群场景 / 价位选择 / 疑虑对比）。
-    2. 每条都必须锚定具体品类——品牌是被测对象，品类是锚。没有品类锚，
-       答案里出现品牌也无法归因到这个品类上。
+    与品类检测的三处不同：
+    1. 维度不同（地域榜单 / 行业实力 / 需求匹配 / 选型对比）。
+    2. 每条都必须锚定具体行业或品类——品牌是被测对象，行业/品类是锚。
+    3. 不设计产品问题：价格、参数、型号、维修、清洗这类一概不要。
     「问题不带品牌名」这条两者一致：带了品牌名，AI 必然谈到它，测不出泛类可见度。
     """
     leaked: list[str] = []
@@ -243,11 +268,21 @@ def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tup
     context = payload.get("brand_context") or {}
     parent = str(context.get("parent_category") or "")
     category = str(context.get("category") or "")
-    specific = [
-        name
-        for name in [category, *valid_category_aliases(category, parent, context.get("category_aliases") or [])]
-        if len(name) >= 2 and name != parent
-    ]
+    # 锚定词同时取 category、过滤后的别名和原始别名。valid_category_aliases 是按
+    # 产品品类写的包含关系规则，「整合营销公司」「品牌策划公司」这类服务行业同义
+    # 叫法会被它当成品类之外的东西删掉，而它们恰恰是用户真实会用的问法。
+    raw_aliases = [str(item) for item in context.get("category_aliases") or [] if len(str(item or "")) >= 4]
+    anchors = _anchor_tokens(
+        [
+            name
+            for name in [
+                category,
+                *valid_category_aliases(category, parent, context.get("category_aliases") or []),
+                *raw_aliases,
+            ]
+            if len(name) >= 2 and name != parent
+        ]
+    )
     for item in payload.get("questions") or []:
         question = str(item.get("question") or "").strip()
         dimension = str(item.get("dimension") or "").strip()
@@ -259,8 +294,12 @@ def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tup
             continue
         terms = _clean_terms(item.get("search_terms"), question, banned, leaked)
         blob = f"{question} {' '.join(terms)}"
-        # 锚定品类：只写「第一次买刮胡子的东西」这种，答案没法归到这个品类。
-        if specific and not any(name in blob for name in specific):
+        # 锚定行业或品类：只写「找一家靠谱的公司」这种，答案没法归到这个行业。
+        if anchors and not any(token in blob for token in anchors):
+            continue
+        # 品牌检测不设计产品问题（价格、参数、维修、清洗、值不值），
+        # 那属于产品检测，测不出「想找这家公司/这个牌子时会不会想到它」。
+        if any(term in question for term in _PRODUCT_DETAIL_TERMS):
             continue
         key = normalize_query(question)
         if key in seen:

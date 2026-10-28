@@ -185,12 +185,15 @@ async def step_cognition(task_id: str, llm, providers) -> None:
             # 品牌认知只需要知道品牌是干什么的：行业、主营业务、优势。
             # 不需要抠具体产品——泛类问题围绕主营业务品类来设计就够了。
             system = (
-                "只输出 JSON。提取 brand_names、company_names、industry、main_business、strengths、category、parent_category、category_aliases、proof_points。"
-                "industry 是品牌所属行业（如「个护电器」「日用消费」）。"
-                "main_business 是品牌主营业务（一句话，如「电动剃须刀、理发器等男士理容电器」）。"
+                "只输出 JSON。提取 brand_names、company_names、industry、main_business、strengths、category、parent_category、category_aliases、region、proof_points。"
+                "industry 是品牌所属行业（如「品牌营销服务」「个护电器」）。"
+                "main_business 是品牌主营业务（一句话，如「为消费品牌提供品牌策略与整合营销服务」）。"
                 "strengths 是品牌优势（技术、定位、口碑，最多 3 条，来自材料不要编）。"
-                "category 是主营业务对应的最具体品类，用来设计泛类问题。例如主营剃须刀的品牌，category 是「剃须刀」；主营冰感湿巾的品牌，category 是「冰感湿巾」。"
+                "category 是品牌所从事业务对外的行业或品类叫法，用来设计泛类问题："
+                "服务型公司用行业叫法（「品牌营销公司」「电商代运营公司」），消费品用品类叫法（「剃须刀」「冰感湿巾」）。"
+                "category 不是产品型号，也不要写到具体产品参数层面。"
                 "parent_category 是更宽一层，category_aliases 是用户和 AI 都可能用的叫法。"
+                "region 是公司所在地或主要服务地区（如「广州」「广东」「全国」），材料里没有就留空字符串，不要猜。"
                 "proof_points 只能来自用户材料和给出的网页摘录。信息不足时写入 assumptions，不要编造资质、销量和客户。"
             )
         else:
@@ -276,11 +279,13 @@ async def step_queries(task_id: str, llm) -> None:
     if detected == "brand":
         system = load_brand_query_prompt()
         user = (
-            f"请生成 {target} 条不带品牌名的泛类问题，落在品类推荐、人群场景、价位选择、疑虑对比四个维度。"
+            f"请生成 {target} 条不带品牌名的泛类问题，落在地域榜单、行业实力、需求匹配、选型对比四个维度。"
+            "这是品牌检测：问的是「想找一家公司/一个牌子时会不会想到我们」，不是买什么产品、看什么参数。"
+            "不要设计具体产品的问题（价格、参数、型号、续航、维修、清洗、值不值都不要）。"
             "每条配 3 个同义不同形的完整问句作为搜索词。"
             "不得出现品牌名、公司名、产品名、型号、独有卖点，也不得出现竞品品牌名。"
-            "每条问题都要出现具体品类，不能只写上位品类。\n"
-            + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "industry", "main_business", "strengths") if payload.get(key)})
+            "每条问题都要出现具体行业或品类叫法，不能只写上位说法；地域榜单要带 region 里的地名。\n"
+            + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "industry", "main_business", "strengths", "region") if payload.get(key)})
         )
         raw = await llm(system, user)
         if not isinstance(raw, dict) or raw.get("unavailable"):
@@ -691,6 +696,8 @@ def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: 
                 "industry": str(context.get("industry") or ""),
                 "main_business": str(context.get("main_business") or ""),
                 "strengths": [str(item) for item in context.get("strengths") or []][:3],
+                # 地域榜单要按城市/省份出题，没有 region 就只能写全国范围。
+                "region": str(context.get("region") or ""),
             }
         )
     return result
