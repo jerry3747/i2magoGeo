@@ -335,10 +335,11 @@ class YuanbaoProvider:
                     }
                 )
             )
-        # TokenHub 的搜索是模型自主触发，偶尔会跳过。没有信源的样本不能计入统计，
-        # 抛可重试异常让上层再试。
+        # TokenHub 的搜索由模型自主触发。「怎么办」「为什么」这类问题它可能直接
+        # 凭已有知识作答、一次都不检索——这也是用户在这个平台会真实看到的回答，
+        # 所以答案要保留，不能当失败丢掉。没有信源只记一条日志，供排查问题设计。
         if not sources:
-            raise RetryableProviderError("no_search")
+            logger.warning("元宝未触发检索（答案仍保留）：%s", question[:24])
         return {
             "text": str(message.get("content") or ""),
             "citations": _citations(sources),

@@ -409,6 +409,10 @@ async def step_sampling(task_id: str, providers) -> None:
             answer = await with_retry(lambda: provider.answer(search_text, question, results))
             text = (answer.get("text") or "").strip()
             cost = time.monotonic() - started
+            # 没拿到任何检索来源：答案照收，但这个平台的检索没被触发。
+            # 通常说明问题写成了「怎么办」这类咨询型，模型凭已有知识就答了。
+            if not (results or answer.get("citations")):
+                logger.warning("%s 未触发检索，答案仍保留 %.1fs | %s", provider_name, cost, question[:20])
             if is_refusal(text):
                 _save_sample(task_pk, query_id, provider_name, "failed", results, text, answer, "refusal", variant)
             else:
