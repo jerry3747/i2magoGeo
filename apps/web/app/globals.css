@@ -2738,9 +2738,27 @@ th.num {
 @media print {
   :root { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   body { background: var(--bg-0) !important; color: var(--ink); }
-  .report-actions,
-  .kicker::after,
-  .foot .links { display: none !important; }
-  .table-wrap, .panel, .metric, .advice-card { break-inside: avoid; box-shadow: none !important; }
+
+  /* 关键：reveal/rise 动画在屏幕上是滚动触发的，打印时不触发，
+     会把下方区块留在透明态，导致整片空白。打印一律强制可见。 */
+  .reveal,
+  .js .reveal,
+  .reveal.in,
+  .rise,
+  .rise-1, .rise-2, .rise-3, .rise-4, .rise-5, .rise-6 {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+  /* 背景噪声、光晕、固定导航在打印时关掉，避免糊成一片或压住内容。 */
+  .kicker::after, .mark, .foot .links, .report-actions { display: none !important; }
+  .topbar, header.topbar, header[class*="topbar"], nav.nav { display: none !important; }
+  .reveal .foot .links { display: none !important; }
+  body::before, body::after { background-image: none !important; }
+
+  .table-wrap, .panel, .metric, .advice-card, .evidence-card, .draft-card { break-inside: avoid; box-shadow: none !important; }
+  * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
   h1, h2 { break-after: avoid; }
 }
