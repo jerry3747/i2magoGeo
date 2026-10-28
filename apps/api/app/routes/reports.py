@@ -9,12 +9,15 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.deps import read_user
 from app.errors import ApiError
-from app.models import Query, Report, Subject, Task
+from app.models import Cognition, Draft, Mention, Query, QuerySet, Report, Sample, Subject, Task
 from app.queue import enqueue
 from app.quota import freeze
 from app.risk import client_ip, log_event, rate_ok
 
 router = APIRouter(prefix="/api/reports")
+
+# 任务到这些状态才算结束，只有结束的才能删。进行中的还在写样本，删了会报错。
+TERMINAL = {"completed", "partial", "failed", "cancelled"}
 
 
 def _parse(value: str) -> uuid.UUID:
@@ -79,6 +82,52 @@ def list_reports(request: Request, detected_type: str = "", status: str = ""):
                 }
             )
         return {"items": items}
+    finally:
+        db.close()
+
+
+@router.delete("/{task_id}")
+def remove(task_id: str, request: Request):
+    """删除一次检测，连同它的报告一起删。
+
+    列表是按任务列的，报告不能单独留在一个不存在的任务上，所以整条删：
+    提及 → 样本 → 内容规划 → 报告 → 认知 → 任务，再看问题集与主体是否还有
+    别的任务在用，没有就一并删掉。配额流水保留，对账要用。
+    """
+    db = SessionLocal()
+    try:
+        user = read_user(request, db)
+        task = db.get(Task, _parse(task_id))
+        if not task or task.user_id != user.id:
+            raise ApiError(404, "not_found", "报告不存在")
+        if task.status not in TERMINAL:
+            raise ApiError(409, "running", "检测还在进行中，结束后再删除")
+        subject_id, query_set_id = task.subject_id, task.query_set_id
+
+        sample_ids = [row[0] for row in db.query(Sample.id).filter(Sample.task_id == task.id).all()]
+        if sample_ids:
+            db.query(Mention).filter(Mention.sample_id.in_(sample_ids)).delete(synchronize_session=False)
+        db.query(Sample).filter(Sample.task_id == task.id).delete(synchronize_session=False)
+        report_ids = [row[0] for row in db.query(Report.id).filter(Report.task_id == task.id).all()]
+        if report_ids:
+            db.query(Draft).filter(Draft.report_id.in_(report_ids)).delete(synchronize_session=False)
+        db.query(Report).filter(Report.task_id == task.id).delete(synchronize_session=False)
+        db.query(Cognition).filter(Cognition.task_id == task.id).delete(synchronize_session=False)
+        # 再测任务可能指向被删的基线：先置空，否则对比报告点进去会找不到基线。
+        db.query(Task).filter(Task.baseline_task_id == task.id).update(
+            {Task.baseline_task_id: None}, synchronize_session=False
+        )
+        db.query(Task).filter(Task.id == task.id).delete(synchronize_session=False)
+
+        if query_set_id and not db.query(Task).filter(Task.query_set_id == query_set_id).count():
+            db.query(Query).filter(Query.query_set_id == query_set_id).delete(synchronize_session=False)
+            db.query(QuerySet).filter(QuerySet.id == query_set_id).delete(synchronize_session=False)
+        # 同一主体可能被多次检测共用（比如再测），还有人用就留着。
+        if subject_id and not db.query(Task).filter(Task.subject_id == subject_id).count():
+            db.query(Subject).filter(Subject.id == subject_id).delete(synchronize_session=False)
+
+        db.commit()
+        return {"ok": True}
     finally:
         db.close()
 

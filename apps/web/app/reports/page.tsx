@@ -61,6 +61,7 @@ export default function ReportsPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("");
+  const [deleting, setDeleting] = useState("");
 
   useEffect(() => {
     api<{ items: Item[] }>("/api/reports")
@@ -68,6 +69,29 @@ export default function ReportsPage() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, []);
+
+  // 只有结束的检测能删，进行中的还在写样本。
+  function deletable(item: Item) {
+    return ["completed", "partial", "failed", "cancelled"].includes(item.status);
+  }
+
+  async function remove(item: Item) {
+    const name = item.input_text || item.display_name || "这条记录";
+    const ok = window.confirm(
+      `删除「${name}」这次检测？报告、样本、内容规划会一并删除，无法恢复。`
+    );
+    if (!ok) return;
+    setDeleting(item.task_id);
+    setError("");
+    try {
+      await api(`/api/reports/${item.task_id}`, { method: "DELETE" });
+      setItems((rows) => rows.filter((row) => row.task_id !== item.task_id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setDeleting("");
+    }
+  }
 
   const shown = filter
     ? items.filter((item) =>
@@ -154,7 +178,7 @@ export default function ReportsPage() {
                 <th>类型</th>
                 <th>状态</th>
                 <th className="num">核心指标</th>
-                <th style={{ width: 130 }}></th>
+                <th style={{ width: 220 }}></th>
               </tr>
             </thead>
             <tbody>
@@ -196,7 +220,7 @@ export default function ReportsPage() {
                       )}
                     </td>
                     <td>
-                      <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+                      <div className="row" style={{ gap: 12, flexWrap: "nowrap", whiteSpace: "nowrap" }}>
                         {item.report_id ? (
                           <Link className="list-link" href={`/reports/${item.report_id}`}>
                             查看
@@ -223,6 +247,34 @@ export default function ReportsPage() {
                             再测
                           </Link>
                         )}
+                        <button
+                          type="button"
+                          className="list-link"
+                          onClick={() => remove(item)}
+                          disabled={deleting === item.task_id || !deletable(item)}
+                          title={
+                            deletable(item)
+                              ? "删除这次检测及其报告"
+                              : "检测还在进行中，结束后才能删除"
+                          }
+                          style={{
+                            background: "none",
+                            border: "none",
+                            padding: 0,
+                            fontSize: 12.5,
+                            whiteSpace: "nowrap",
+                            color:
+                              deleting === item.task_id || !deletable(item)
+                                ? "var(--ink-4)"
+                                : "var(--warn)",
+                            cursor:
+                              deleting === item.task_id || !deletable(item)
+                                ? "not-allowed"
+                                : "pointer",
+                          }}
+                        >
+                          {deleting === item.task_id ? "删除中" : "删除"}
+                        </button>
                       </div>
                     </td>
                   </tr>
