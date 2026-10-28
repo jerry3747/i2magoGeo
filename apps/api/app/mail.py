@@ -14,7 +14,7 @@ logger = logging.getLogger("i2mago.mail")
 
 def send_verification(email: str, raw_token: str) -> None:
     settings = get_settings()
-    link = f"{settings.app_origin}/verify-email?token={raw_token}"
+    link = f"{settings.public_origin}/verify-email?token={raw_token}"
     if settings.smtp_host:
         _send_smtp(email, link)
         return

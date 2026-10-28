@@ -127,6 +127,19 @@ class Settings(BaseSettings):
             return 1
 
     @property
+    def public_origin(self) -> str:
+        """对外链接只用第一个来源。
+
+        APP_ORIGIN 允许逗号分隔多个地址（局域网 + localhost），
+        直接拼进邮件链接会得到「http://a,http://b/verify-email」这种坏地址。
+        """
+        for item in (self.app_origin or "").split(","):
+            origin = item.strip().rstrip("/")
+            if origin:
+                return origin
+        return ""
+
+    @property
     def allowed_origins(self) -> set[str]:
         """允许的来源集合。APP_ORIGIN 支持逗号分隔多个地址，
         且 localhost 与 127.0.0.1 在相同端口下互通。"""
