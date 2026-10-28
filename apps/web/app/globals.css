@@ -2340,6 +2340,58 @@ th.num {
   color: var(--brand);
 }
 
+/* 列表里的按钮要跟链接同一套排版：同一字号、同一字重，只换颜色。
+   浏览器默认的 button 样式会把字变小变细，看起来和旁边的链接不像一家人。 */
+button.list-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.list-link.danger {
+  color: var(--warn);
+}
+
+.list-link.danger:hover {
+  color: var(--warn);
+  opacity: 0.72;
+}
+
+.list-link.danger:disabled {
+  color: var(--ink-4);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+/* 列表里的按钮要跟链接同一套排版：同一字号、同一字重，只换颜色。
+   浏览器默认的 button 样式会把字变小变细，看起来和旁边的链接不像一家人。 */
+button.list-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.list-link.danger {
+  color: var(--warn);
+}
+
+.list-link.danger:hover {
+  color: var(--warn);
+  opacity: 0.72;
+}
+
+.list-link.danger:disabled {
+  color: var(--ink-4);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 /* ==========================================================================
    内容草稿编辑
    ========================================================================== */

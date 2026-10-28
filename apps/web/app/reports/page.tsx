@@ -249,7 +249,7 @@ export default function ReportsPage() {
                         )}
                         <button
                           type="button"
-                          className="list-link"
+                          className="list-link danger"
                           onClick={() => remove(item)}
                           disabled={deleting === item.task_id || !deletable(item)}
                           title={
@@ -257,21 +257,6 @@ export default function ReportsPage() {
                               ? "删除这次检测及其报告"
                               : "检测还在进行中，结束后才能删除"
                           }
-                          style={{
-                            background: "none",
-                            border: "none",
-                            padding: 0,
-                            fontSize: 12.5,
-                            whiteSpace: "nowrap",
-                            color:
-                              deleting === item.task_id || !deletable(item)
-                                ? "var(--ink-4)"
-                                : "var(--warn)",
-                            cursor:
-                              deleting === item.task_id || !deletable(item)
-                                ? "not-allowed"
-                                : "pointer",
-                          }}
                         >
                           {deleting === item.task_id ? "删除中" : "删除"}
                         </button>
