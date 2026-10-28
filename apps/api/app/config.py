@@ -103,6 +103,10 @@ class Settings(BaseSettings):
         return ROOT / "docs" / "prompts" / "geo-query-designer.md"
 
     @property
+    def content_plan_path(self) -> Path:
+        return ROOT / "docs" / "prompts" / "geo-content-plan.md"
+
+    @property
     def brand_prompt_path(self) -> Path:
         # 品牌检测的维度与品类检测不同，用独立提示词。
         return ROOT / "docs" / "prompts" / "geo-brand-query-designer.md"

@@ -111,7 +111,9 @@ async def run_draft(report_id: str) -> None:
 
         if db.query(Draft).filter(Draft.report_id == report.id).count():
             return
-        build_drafts(db, report, task.user_id)
+        from app.worker.llm import deepseek_json
+
+        await build_drafts(db, report, task.user_id, deepseek_json)
         db.commit()
     finally:
         db.close()
