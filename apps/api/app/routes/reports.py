@@ -11,7 +11,7 @@ from app.deps import read_user
 from app.errors import ApiError
 from app.models import Cognition, Draft, Mention, Query, QuerySet, Report, Sample, Subject, Task
 from app.queue import enqueue
-from app.quota import freeze
+from app.quota import freeze, settle
 from app.risk import client_ip, log_event, rate_ok
 
 router = APIRouter(prefix="/api/reports")
@@ -103,6 +103,9 @@ def remove(task_id: str, request: Request):
         if task.status not in TERMINAL:
             raise ApiError(409, "running", "检测还在进行中，结束后再删除")
         subject_id, query_set_id = task.subject_id, task.query_set_id
+        # 删除前先结清配额：失败/取消的任务冻结了 1 次却没有结算，
+        # 任务一删就再也对不上账，用户今天会平白少一次机会。
+        settle(db, user.id, task.id, "consume" if task.status in {"completed", "partial"} else "refund")
 
         sample_ids = [row[0] for row in db.query(Sample.id).filter(Sample.task_id == task.id).all()]
         if sample_ids:
