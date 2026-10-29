@@ -1,6 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="i2magoGeo">
+  <defs>
+    <radialGradient id="orb" cx="32%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="26%" stop-color="#b6f36a" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#2fbe6a" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#2fbe6a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
   <rect width="32" height="32" rx="7" fill="#04120d"/>
-  <rect x="7" y="17" width="4.6" height="8" rx="1.4" fill="#0f6e56"/>
-  <rect x="13.7" y="12" width="4.6" height="13" rx="1.4" fill="#2fbe6a"/>
-  <rect x="20.4" y="7" width="4.6" height="18" rx="1.4" fill="#5ee08f"/>
+  <circle cx="16" cy="16" r="13.5" fill="none" stroke="#2fbe6a" stroke-opacity="0.28" stroke-width="0.8"/>
+  <circle cx="16" cy="16" r="8.5" fill="url(#orb)"/>
 </svg>
