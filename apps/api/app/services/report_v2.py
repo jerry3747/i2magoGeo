@@ -1,0 +1,430 @@
+"""诊断报告的第二层数据：指标口径、竞品、平台、信源，以及给报告用的洞察。
+
+报告页要的是「一页能开会」的东西，所以这里把样本重新按报告口径聚合：
+
+- 可见度：目标出现在多少条答案里（覆盖面）
+- 推荐度：目标进了多少条「有明确位次」的推荐名单（强度）
+- 信源占比：目标相关的引用条目占全部引用的比例
+- Top1/Top3/Top5：目标排在相应位次的答案占比
+
+打标（域名 → 平台、竞品 → 是否同行）和洞察文字都交给内部模型，模型不可用时
+退回代码规则，报告不会因为这一步失败而空着。
+"""
+
+import json
+import logging
+from urllib.parse import urlparse
+
+from app.models import utcnow
+
+logger = logging.getLogger("i2mago.report_v2")
+
+# 常见域名兜底映射。模型不可用时至少能把知乎、小红书这类认出来。
+KNOWN_DOMAINS = {
+    "zhihu.com": ("知乎", "ugc"),
+    "xiaohongshu.com": ("小红书", "ugc"),
+    "douyin.com": ("抖音", "ugc"),
+    "bilibili.com": ("B站", "ugc"),
+    "baijiahao.baidu.com": ("百家号", "media"),
+    "sohu.com": ("搜狐号", "media"),
+    "163.com": ("网易号", "media"),
+    "qq.com": ("腾讯内容", "media"),
+    "toutiao.com": ("今日头条", "media"),
+    "smzdm.com": ("什么值得买", "ugc"),
+    "baike.baidu.com": ("百度百科", "encyclopedia"),
+    "baike.sogou.com": ("搜狗百科", "encyclopedia"),
+    "wikipedia.org": ("维基百科", "encyclopedia"),
+    "jd.com": ("京东", "commerce"),
+    "taobao.com": ("淘宝", "commerce"),
+    "tmall.com": ("天猫", "commerce"),
+    "qcc.com": ("企查查", "directory"),
+    "tianyancha.com": ("天眼查", "directory"),
+    "qixin.com": ("启信宝", "directory"),
+    "jobui.com": ("职友集", "directory"),
+    "zhipin.com": ("BOSS直聘", "directory"),
+    "liepin.com": ("猎聘", "directory"),
+    "maigoo.com": ("买购网", "directory"),
+}
+
+
+def _pct(num: int, den: int) -> float:
+    if not den:
+        return 0.0
+    return round(num * 100 / den, 1)
+
+
+def domain_of(url: str) -> str:
+    try:
+        host = urlparse(url or "").hostname or ""
+    except ValueError:
+        return ""
+    host = host.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _label(domain: str) -> tuple[str, str]:
+    for suffix, label in KNOWN_DOMAINS.items():
+        if domain == suffix or domain.endswith("." + suffix):
+            return label
+    return ("其他站点", "other")
+
+
+def _mentioned(sample: dict) -> bool:
+    return any(item.get("is_target") for item in sample.get("mentions") or [])
+
+
+def _target_rank(sample: dict):
+    ranks = [item.get("rank") for item in sample.get("mentions") or [] if item.get("is_target")]
+    ranks = [rank for rank in ranks if isinstance(rank, int) and rank > 0]
+    return min(ranks) if ranks else None
+
+
+def compute(samples: list[dict], questions: list[dict]) -> dict:
+    """按报告口径重新聚合样本。纯计算，不调模型。"""
+    answers = len(samples)
+    mentioned = [s for s in samples if _mentioned(s)]
+    ranked = [s for s in samples if _target_rank(s) is not None]
+
+    top1 = sum(1 for s in samples if _target_rank(s) == 1)
+    top3 = sum(1 for s in samples if (_target_rank(s) or 99) <= 3)
+    top5 = sum(1 for s in samples if (_target_rank(s) or 99) <= 5)
+
+    total_cites = sum(len(s.get("citations") or []) for s in samples)
+    target_cites = sum(len(s.get("citations") or []) for s in mentioned)
+
+    # 平台维度
+    providers: dict[str, dict] = {}
+    for sample in samples:
+        name = sample.get("provider") or ""
+        bucket = providers.setdefault(
+            name,
+            {"name": name, "answers": 0, "mentioned": 0, "ranked": 0, "top3": 0, "ranks": [], "sources": set()},
+        )
+        bucket["answers"] += 1
+        if _mentioned(sample):
+            bucket["mentioned"] += 1
+        rank = _target_rank(sample)
+        if rank is not None:
+            bucket["ranked"] += 1
+            bucket["ranks"].append(rank)
+            if rank <= 3:
+                bucket["top3"] += 1
+        for cite in sample.get("citations") or []:
+            domain = domain_of(cite.get("url") or "")
+            if domain:
+                bucket["sources"].add(domain)
+    platforms = [
+        {
+            "name": row["name"],
+            "answers": row["answers"],
+            "visibility": _pct(row["mentioned"], row["answers"]),
+            "top3": _pct(row["top3"], row["answers"]),
+            "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
+            "sources": len(row["sources"]),
+        }
+        for row in providers.values()
+    ]
+    platforms.sort(key=lambda item: -item["visibility"])
+
+    # 维度
+    clusters: dict[str, dict] = {}
+    for sample in samples:
+        name = sample.get("cluster") or "未分类"
+        bucket = clusters.setdefault(name, {"name": name, "answers": 0, "mentioned": 0, "top3": 0})
+        bucket["answers"] += 1
+        if _mentioned(sample):
+            bucket["mentioned"] += 1
+        if (_target_rank(sample) or 99) <= 3:
+            bucket["top3"] += 1
+    dimensions = [
+        {
+            "name": row["name"],
+            "answers": row["answers"],
+            "visibility": _pct(row["mentioned"], row["answers"]),
+            "top3": _pct(row["top3"], row["answers"]),
+        }
+        for row in clusters.values()
+    ]
+    dimensions.sort(key=lambda item: item["visibility"])
+
+    # 竞品
+    brands: dict[str, dict] = {}
+    for sample in samples:
+        seen: set[str] = set()
+        for item in sample.get("mentions") or []:
+            name = (item.get("brand_name") or "").strip()
+            if not name or item.get("is_target") or name in seen:
+                continue
+            seen.add(name)
+            bucket = brands.setdefault(name, {"brand": name, "answers": 0, "top3": 0, "ranks": []})
+            bucket["answers"] += 1
+            rank = item.get("rank")
+            if isinstance(rank, int) and rank > 0:
+                bucket["ranks"].append(rank)
+                if rank <= 3:
+                    bucket["top3"] += 1
+    competitors = [
+        {
+            "brand": row["brand"],
+            "answers": row["answers"],
+            "visibility": _pct(row["answers"], answers),
+            "top3": _pct(row["top3"], answers),
+            "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
+        }
+        for row in brands.values()
+    ]
+    competitors.sort(key=lambda item: (-item["answers"], item["avg_rank"] or 99))
+
+    # 信源：按域名聚合，同时记下「出现在提及目标的答案里」的次数与各竞品占比
+    top_competitors = [row["brand"] for row in competitors[:5]]
+    sources: dict[str, dict] = {}
+    for sample in samples:
+        is_target_answer = _mentioned(sample)
+        names = {
+            (item.get("brand_name") or "").strip()
+            for item in sample.get("mentions") or []
+            if (item.get("brand_name") or "").strip() in top_competitors
+        }
+        seen_domain: set[str] = set()
+        for cite in sample.get("citations") or []:
+            domain = domain_of(cite.get("url") or "")
+            if not domain or domain in seen_domain:
+                continue
+            seen_domain.add(domain)
+            row = sources.setdefault(domain, {"domain": domain, "count": 0, "target": 0, "competitors": {}})
+            row["count"] += 1
+            if is_target_answer:
+                row["target"] += 1
+            for name in names:
+                row["competitors"][name] = row["competitors"].get(name, 0) + 1
+    source_rows = []
+    for row in sources.values():
+        platform, kind = _label(row["domain"])
+        source_rows.append(
+            {
+                "domain": row["domain"],
+                "platform": platform,
+                "type": kind,
+                "count": row["count"],
+                "target": row["target"],
+                "target_ratio": _pct(row["target"], row["count"]),
+                "competitors": [
+                    {"brand": name, "count": row["competitors"].get(name, 0), "ratio": _pct(row["competitors"].get(name, 0), row["count"])}
+                    for name in top_competitors
+                ],
+            }
+        )
+    source_rows.sort(key=lambda item: -item["count"])
+
+    unique_urls = {
+        (cite.get("url") or "").strip()
+        for sample in samples
+        for cite in sample.get("citations") or []
+        if (cite.get("url") or "").strip()
+    }
+
+    return {
+        "generated_at": utcnow().isoformat(),
+        "answers": answers,
+        "questions": len(questions),
+        "metrics": {
+            "visibility": _pct(len(mentioned), answers),
+            "recommend": _pct(len(ranked), answers),
+            "source_share": _pct(target_cites, total_cites),
+            "top1": _pct(top1, answers),
+            "top3": _pct(top3, answers),
+            "top5": _pct(top5, answers),
+            "answers": answers,
+        },
+        "overview": {
+            "answers": answers,
+            "questions": len(questions),
+            "platforms": len(platforms),
+            "competitors": len(competitors),
+            "sources": len(unique_urls),
+            "domains": len(source_rows),
+            "integrity": _pct(answers, answers),
+        },
+        "platforms": platforms,
+        "dimensions": dimensions,
+        "competitors": competitors[:10],
+        "competitor_total": len(competitors),
+        "sources": source_rows[:12],
+        "source_total": len(source_rows),
+        # 全部域名留给 enrich 打标后再按平台聚合，页面只需要平台维度。
+        "_sources_all": source_rows,
+        "top_competitors": top_competitors,
+        "_llm_input": {
+            # 打标范围给到前 60 个域名，覆盖绝大多数引用；剩下的长尾归到「其他站点」。
+            "domains": [{"domain": row["domain"], "count": row["count"]} for row in source_rows[:60]],
+            "competitors": top_competitors,
+        },
+    }
+
+
+def _fallback_narrative(data: dict, target: str) -> dict:
+    metrics = data["metrics"]
+    best = data["platforms"][0] if data["platforms"] else {"name": "—", "visibility": 0}
+    worst = data["platforms"][-1] if data["platforms"] else {"name": "—", "visibility": 0}
+    leader = data["competitors"][0]["brand"] if data["competitors"] else "—"
+    return {
+        "overview": f"{target} 在 {data['overview']['answers']} 条答案中的可见度为 {metrics['visibility']}%，Top3 占比 {metrics['top3']}%。",
+        "competition": {
+            "status": f"被提及最多的是 {leader}，目标品牌在 {best['name']} 的可见度最高（{best['visibility']}%）。",
+            "focus": ["补齐可见度最低的维度", f"研究 {best['name']} 上被引用的信源类型"],
+        },
+        "platform": {
+            "best": f"{best['name']}（可见度 {best['visibility']}%）",
+            "eco": f"{best['name']} 与 {worst['name']} 的可见度相差 {round(best['visibility'] - worst['visibility'], 1)} 个百分点。",
+            "advice": f"优先在 {worst['name']} 补齐可被引用的内容。",
+        },
+        "source": {
+            "strength": f"当前共引用 {data['overview']['sources']} 条信源，覆盖 {data['overview']['domains']} 个站点。",
+            "opportunity": "高价值信源（百科、行业媒体、专业测评）尚未出现，建议优先补齐。",
+        },
+        "diagnosis": {
+            "challenge": f"可见度 {metrics['visibility']}%，距离可被稳定推荐仍有差距。",
+            "opportunity": f"Top3 占比 {metrics['top3']}%，提升位次比扩大覆盖更快见效。",
+        },
+        "strategy": {
+            "short": "先补齐可见度最低的维度，每个维度至少一篇可被引用的清单页。",
+            "mid": "进入行业媒体与专业测评的信源池，争取被引用。",
+            "long": "沉淀方法论与案例，成为该维度被 AI 优先引用的来源。",
+            "source_layout": "优先攻行业媒体与专业测评站点。",
+            "moat": "把可核验的案例与方法论做成可被引用的结构化内容。",
+            "benchmark": "从「被提到」走向「被当作判断标准」。",
+        },
+    }
+
+
+async def enrich(db, report, llm, target: str, questions: list[dict]) -> dict:
+    """在报告摘要上补一层 v2 数据（指标、竞品、平台、信源、洞察）。"""
+    from app.models import Mention, Query, Sample
+
+    rows = (
+        db.query(Sample)
+        .filter(Sample.task_id == report.task_id, Sample.status == "succeeded")
+        .all()
+    )
+    # 问题集按任务的 query_set 取，一次查完，避免逐条查。
+    from app.models import Task
+
+    queries: dict = {}
+    task = db.get(Task, report.task_id)
+    if task and task.query_set_id:
+        queries = {row.id: row for row in db.query(Query).filter(Query.query_set_id == task.query_set_id).all()}
+
+    sample_ids = [row.id for row in rows]
+    mentions: dict = {}
+    if sample_ids:
+        for mention in db.query(Mention).filter(Mention.sample_id.in_(sample_ids)).all():
+            mentions.setdefault(mention.sample_id, []).append(
+                {"brand_name": mention.brand_name, "is_target": mention.is_target, "rank": mention.rank}
+            )
+
+    samples = [
+        {
+            "provider": row.provider,
+            "cluster": queries[row.query_id].cluster if row.query_id in queries else "未分类",
+            "citations": row.citations or [],
+            "mentions": mentions.get(row.id, []),
+        }
+        for row in rows
+    ]
+
+    data = compute(samples, questions)
+    llm_input = {
+        "target": target,
+        "metrics": data["metrics"],
+        "platforms": data["platforms"],
+        "dimensions": data["dimensions"],
+        "competitors": data["competitors"][:5],
+        "sources": data["_llm_input"]["domains"],
+        "questions": [q.get("text") for q in questions[:8]],
+    }
+    source_rows = data.pop("_sources_all", [])
+    data.pop("_llm_input", None)
+
+    labels: dict = {}
+    narrative = None
+    try:
+        from app.worker.llm import load_report_insight_prompt
+
+        raw = await llm(load_report_insight_prompt(), json.dumps(llm_input, ensure_ascii=False))
+        if isinstance(raw, dict) and not raw.get("unavailable"):
+            labels = {
+                "sources": {
+                    str(item.get("domain") or ""): {
+                        "platform": str(item.get("platform") or "").strip(),
+                        "type": str(item.get("type") or "other").strip(),
+                    }
+                    for item in raw.get("source_labels") or []
+                    if item.get("domain")
+                },
+                "competitors": {
+                    str(item.get("brand") or ""): {
+                        "peer": bool(item.get("peer")),
+                        "type": str(item.get("type") or "unclear").strip(),
+                    }
+                    for item in raw.get("competitor_labels") or []
+                    if item.get("brand")
+                },
+            }
+            candidate = raw.get("narrative") or {}
+            if isinstance(candidate, dict) and candidate.get("overview"):
+                narrative = candidate
+    except Exception as exc:  # 洞察失败不影响报告主体
+        logger.warning("报告洞察生成失败，用规则兜底：%s", exc)
+
+    for row in data["sources"]:
+        patch = labels.get("sources", {}).get(row["domain"])
+        if patch and patch.get("platform"):
+            row["platform"] = patch["platform"]
+            row["type"] = patch["type"]
+    for row in source_rows:
+        patch = labels.get("sources", {}).get(row["domain"])
+        if patch and patch.get("platform"):
+            row["platform"] = patch["platform"]
+            row["type"] = patch["type"]
+
+    # 按平台聚合（同一平台下多个域名合并），页面看的是平台维度。
+    platforms: dict[str, dict] = {}
+    for row in source_rows:
+        key = row["platform"]
+        bucket = platforms.setdefault(
+            key,
+            {"platform": key, "type": row["type"], "count": 0, "target": 0, "competitors": {}},
+        )
+        bucket["count"] += row["count"]
+        bucket["target"] += row["target"]
+        for item in row["competitors"]:
+            bucket["competitors"][item["brand"]] = bucket["competitors"].get(item["brand"], 0) + item["count"]
+    data["source_platforms"] = sorted(
+        [
+            {
+                "platform": row["platform"],
+                "type": row["type"],
+                "count": row["count"],
+                "target_ratio": _pct(row["target"], row["count"]),
+                "competitors": [
+                    {
+                        "brand": brand,
+                        "count": count,
+                        "ratio": _pct(count, row["count"]),
+                    }
+                    for brand, count in sorted(row["competitors"].items(), key=lambda kv: -kv[1])
+                ],
+            }
+            for row in platforms.values()
+        ],
+        # 长尾站点放最后，避免它靠条数压住具体平台。
+        key=lambda item: (item["platform"] in {"其他站点", "长尾站点"}, -item["count"]),
+    )
+    for row in data["competitors"]:
+        patch = labels.get("competitors", {}).get(row["brand"])
+        row["peer"] = (patch or {}).get("peer") if patch else None
+        row["type"] = (patch or {}).get("type") if patch else "unclear"
+
+    data["narrative"] = narrative or _fallback_narrative(data, target)
+    data["labelled"] = bool(narrative)
+    return data

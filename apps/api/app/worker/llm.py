@@ -24,6 +24,12 @@ def load_brand_query_prompt() -> str:
     return text[marker:] if marker >= 0 else text
 
 
+def load_report_insight_prompt() -> str:
+    text = get_settings().report_insight_path.read_text(encoding="utf-8")
+    marker = text.find("# 角色")
+    return text[marker:] if marker >= 0 else text
+
+
 def load_content_plan_prompt() -> str:
     text = get_settings().content_plan_path.read_text(encoding="utf-8")
     marker = text.find("# 角色")

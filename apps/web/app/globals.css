@@ -2814,3 +2814,519 @@ button.list-link {
   * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
   h1, h2 { break-after: avoid; }
 }
+
+/* ==========================================================================
+   诊断报告 v2
+   版式参考纸面报告：居中的题头、右侧对齐的数字、细分隔线，不用卡片堆叠。
+   ========================================================================== */
+
+.rpt {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 8px 0 72px;
+}
+
+/* 题头 */
+.rpt-head {
+  text-align: center;
+  padding: 34px 0 26px;
+  border-bottom: 1px solid var(--line-2);
+  margin-bottom: 40px;
+}
+.rpt-title {
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0 0 10px;
+  color: var(--ink);
+}
+.rpt-sub {
+  font-size: 13.5px;
+  color: var(--ink-3);
+  margin: 0 0 18px;
+}
+.rpt-meta {
+  display: flex;
+  justify-content: center;
+  gap: 26px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-4);
+  letter-spacing: 0.04em;
+}
+.rpt-meta b {
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-left: 6px;
+  font-family: var(--font-mono);
+}
+
+/* 章节 */
+.rpt-sect {
+  margin: 0 0 52px;
+}
+.rpt-sect-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+.rpt-sect-no {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: var(--brand);
+}
+.rpt-sect-title {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--ink);
+}
+.rpt-sect-lead {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-4);
+}
+.rpt-h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 26px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rpt-h3::before {
+  content: "";
+  width: 3px;
+  height: 12px;
+  background: var(--brand);
+  border-radius: 2px;
+}
+
+/* 核心指标 */
+.rpt-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.rpt-kpi {
+  background: var(--bg-1);
+  padding: 16px 16px 14px;
+}
+.rpt-kpi-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  display: block;
+  margin-bottom: 10px;
+}
+.rpt-kpi-num {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.rpt-kpi-num i {
+  font-style: normal;
+  font-size: 13px;
+  color: var(--ink-3);
+  margin-left: 2px;
+}
+.rpt-kpi-hint {
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--ink-4);
+}
+
+/* 双栏 */
+.rpt-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .rpt-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 表格：报告里一律用细线表格 */
+.rpt table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.rpt thead th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink-4);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-2);
+  white-space: nowrap;
+}
+.rpt tbody td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.rpt tbody tr:last-child td {
+  border-bottom: none;
+}
+.rpt .num {
+  text-align: right;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.rpt .dim {
+  color: var(--ink-4);
+}
+
+/* 洞察块 */
+.rpt-note {
+  border-left: 2px solid var(--brand);
+  padding: 2px 0 2px 14px;
+  margin: 16px 0;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+.rpt-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.rpt-note ol,
+.rpt-note ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.rpt-note li {
+  margin-bottom: 4px;
+}
+
+/* 策略三段 */
+.rpt-phases {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+@media (max-width: 860px) {
+  .rpt-phases {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.rpt-phase {
+  background: var(--bg-1);
+  padding: 18px 18px 20px;
+}
+.rpt-phase span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--brand);
+  display: block;
+  margin-bottom: 10px;
+}
+.rpt-phase p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+
+/* 图表容器 */
+.rpt-chart {
+  padding: 6px 0;
+}
+.rpt-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.rpt-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+/* ==========================================================================
+   诊断报告 v2
+   版式参考纸面报告：居中的题头、右侧对齐的数字、细分隔线，不用卡片堆叠。
+   ========================================================================== */
+
+.rpt {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 8px 0 72px;
+}
+
+/* 题头 */
+.rpt-head {
+  text-align: center;
+  padding: 34px 0 26px;
+  border-bottom: 1px solid var(--line-2);
+  margin-bottom: 40px;
+}
+.rpt-title {
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0 0 10px;
+  color: var(--ink);
+}
+.rpt-sub {
+  font-size: 13.5px;
+  color: var(--ink-3);
+  margin: 0 0 18px;
+}
+.rpt-meta {
+  display: flex;
+  justify-content: center;
+  gap: 26px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-4);
+  letter-spacing: 0.04em;
+}
+.rpt-meta b {
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-left: 6px;
+  font-family: var(--font-mono);
+}
+
+/* 章节 */
+.rpt-sect {
+  margin: 0 0 52px;
+}
+.rpt-sect-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+.rpt-sect-no {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: var(--brand);
+}
+.rpt-sect-title {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--ink);
+}
+.rpt-sect-lead {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-4);
+}
+.rpt-h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 26px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rpt-h3::before {
+  content: "";
+  width: 3px;
+  height: 12px;
+  background: var(--brand);
+  border-radius: 2px;
+}
+
+/* 核心指标 */
+.rpt-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.rpt-kpi {
+  background: var(--bg-1);
+  padding: 16px 16px 14px;
+}
+.rpt-kpi-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  display: block;
+  margin-bottom: 10px;
+}
+.rpt-kpi-num {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.rpt-kpi-num i {
+  font-style: normal;
+  font-size: 13px;
+  color: var(--ink-3);
+  margin-left: 2px;
+}
+.rpt-kpi-hint {
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--ink-4);
+}
+
+/* 双栏 */
+.rpt-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .rpt-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 表格：报告里一律用细线表格 */
+.rpt table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.rpt thead th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink-4);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-2);
+  white-space: nowrap;
+}
+.rpt tbody td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.rpt tbody tr:last-child td {
+  border-bottom: none;
+}
+.rpt .num {
+  text-align: right;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.rpt .dim {
+  color: var(--ink-4);
+}
+
+/* 洞察块 */
+.rpt-note {
+  border-left: 2px solid var(--brand);
+  padding: 2px 0 2px 14px;
+  margin: 16px 0;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+.rpt-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.rpt-note ol,
+.rpt-note ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.rpt-note li {
+  margin-bottom: 4px;
+}
+
+/* 策略三段 */
+.rpt-phases {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+@media (max-width: 860px) {
+  .rpt-phases {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.rpt-phase {
+  background: var(--bg-1);
+  padding: 18px 18px 20px;
+}
+.rpt-phase span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--brand);
+  display: block;
+  margin-bottom: 10px;
+}
+.rpt-phase p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+
+/* 图表容器 */
+.rpt-chart {
+  padding: 6px 0;
+}
+.rpt-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.rpt-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}

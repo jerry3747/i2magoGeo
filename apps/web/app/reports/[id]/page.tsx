@@ -1,86 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import React from "react";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { api, percent, points } from "../../../lib/api";
-
-type Box = { num: number; den: number; ratio?: number };
-type Slice = {
-  name: string;
-  metrics: Record<string, Box | null>;
-  angle?: string;
-  sources?: string[];
-  proofs?: string[];
-  /** 平台切片专有：该平台模型自己规划的检索轮次与检索词数量。 */
-  search?: { rounds: number; queries: number; searched_ratio: number };
-};
-
-type SearchTrace = {
-  dimension: string;
-  total: number;
-  queries: Array<{ text: string; count: number }>;
-};
-type Evidence = {
-  question: string;
-  provider: string;
-  excerpt: string;
-  citations: Array<{ title: string; url: string }>;
-  category_hit?: boolean;
-  reason?: string;
-};
-type CompareMetric = { baseline: Box | null; retest: Box | null; delta: number | null };
-type Report = {
-  id: string;
-  template: string;
-  detected_type: string;
-  display_name: string;
-  input_text: string;
-  official_url?: string | null;
-  query_set_version: number;
-  finished_at?: string | null;
-  baseline_report_id?: string | null;
-  can_retest: boolean;
-  summary: {
-    sample: { valid: number; planned: number; by_provider: Record<string, number>; insufficient: boolean };
-    metrics: Record<string, unknown>;
-    slices: { providers: Slice[]; clusters: Slice[]; intents?: Slice[]; stages?: Slice[] };
-    evidence: Evidence[];
-    compare?: { metrics: Record<string, CompareMetric>; evidence_pairs: Array<Record<string, string>> };
-  };
-  advice: Array<{
-    cluster: string;
-    text: string;
-    needs_evidence: boolean;
-    direction?: string;
-    channels?: string;
-    topics?: string[];
-  }>;
-};
-
-const NAMES: Record<string, string> = {
-  brand_mention: "品牌提及率",
-  target_mention: "目标提及率",
-  top1: "Top1 提及率",
-  top2: "Top2 提及率",
-  top3: "Top3 提及率",
-  ordered_ratio: "有序推荐占比",
-  brand_presence: "品牌出现率",
-  category_mention: "品类提及率",
-};
-
-// 每个指标的计算口径，悬停提示用。
-const FORMULA: Record<string, string> = {
-  target_mention: "检测对象被提及的答案数 ÷ 有效答案数。分母是全部有效答案，不只算了前三。",
-  brand_mention: "目标品牌被提及的答案数 ÷ 有效答案数。",
-  brand_presence: "至少出现一个品牌的答案数 ÷ 有效答案数，不区分是哪一个品牌。",
-  category_mention: "答案正文出现品类或其同义叫法的答案数 ÷ 有效答案数。含同义叫法与带修饰语的写法。",
-  top1: "检测对象在有序推荐里排第一的答案数 ÷ 有效答案数。只有明确排序才记位次。",
-  top2: "检测对象在有序推荐里排第二的答案数 ÷ 有效答案数。",
-  top3: "检测对象在有序推荐里排第三的答案数 ÷ 有效答案数。",
-  ordered_ratio: "存在可解析推荐顺序的答案数 ÷ 有效答案数。散文里提到品牌但没排序的不算。",
-};
+import { api } from "../../../lib/api";
 
 const PLATFORM: Record<string, string> = {
   deepseek: "DeepSeek",
@@ -90,17 +13,285 @@ const PLATFORM: Record<string, string> = {
   qwen: "千问",
 };
 
-function ratio(box?: Box | null) {
-  if (!box || !box.den) return 0;
-  return box.num / box.den;
+const TYPE_TEXT: Record<string, string> = {
+  ugc: "用户内容",
+  media: "媒体资讯",
+  encyclopedia: "百科",
+  brand: "品牌官方",
+  commerce: "电商",
+  directory: "企业名录",
+  other: "其他",
+};
+
+type V2Platform = {
+  name: string;
+  answers: number;
+  visibility: number;
+  top3: number;
+  avg_rank: number | null;
+  sources: number;
+};
+
+type V2Competitor = {
+  brand: string;
+  answers: number;
+  visibility: number;
+  top3: number;
+  avg_rank: number | null;
+  peer?: boolean | null;
+  type?: string;
+};
+
+type V2SourcePlatform = {
+  platform: string;
+  type: string;
+  count: number;
+  target_ratio: number;
+  competitors: Array<{ brand: string; count: number; ratio: number }>;
+};
+
+type Narrative = {
+  overview: string;
+  competition: { status: string; focus: string[] };
+  platform: { best: string; eco: string; advice: string };
+  source: { strength: string; opportunity: string };
+  diagnosis: { challenge: string; opportunity: string };
+  strategy: {
+    short: string;
+    mid: string;
+    long: string;
+    source_layout: string;
+    moat: string;
+    benchmark: string;
+  };
+};
+
+type V2 = {
+  answers: number;
+  questions: number;
+  metrics: {
+    visibility: number;
+    recommend: number;
+    source_share: number;
+    top1: number;
+    top3: number;
+    top5: number;
+    answers: number;
+  };
+  overview: {
+    answers: number;
+    questions: number;
+    platforms: number;
+    competitors: number;
+    sources: number;
+    domains: number;
+    integrity: number;
+  };
+  platforms: V2Platform[];
+  dimensions: Array<{ name: string; answers: number; visibility: number; top3: number }>;
+  competitors: V2Competitor[];
+  competitor_total: number;
+  sources: Array<{ domain: string; platform: string; type: string; count: number; target_ratio: number }>;
+  source_platforms: V2SourcePlatform[];
+  source_total: number;
+  top_competitors: string[];
+  narrative: Narrative;
+  labelled: boolean;
+};
+
+type Report = {
+  id: string;
+  template: string;
+  detected_type: string;
+  display_name: string;
+  input_text: string;
+  finished_at: string | null;
+  summary: Record<string, unknown> & { v2?: V2; target?: { name?: string; display_name?: string } };
+  queries: Array<{ text: string; cluster: string }>;
+  can_retest: boolean;
+};
+
+function pct(value?: number | null) {
+  if (value === null || value === undefined) return "—";
+  return `${value.toFixed(1)}%`;
+}
+
+function Sect({
+  no,
+  title,
+  lead,
+  children,
+}: {
+  no: string;
+  title: string;
+  lead?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rpt-sect">
+      <div className="rpt-sect-head">
+        <span className="rpt-sect-no">{no}</span>
+        <h2 className="rpt-sect-title">{title}</h2>
+        {lead && <span className="rpt-sect-lead">{lead}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function H3({ children }: { children: React.ReactNode }) {
+  return <h3 className="rpt-h3">{children}</h3>;
+}
+
+/* 雷达图：六轴细线，只保留必要的刻度与轴标签 */
+function Radar({ items }: { items: Array<{ label: string; value: number }> }) {
+  const cx = 150;
+  const cy = 150;
+  const R = 96;
+  const n = items.length;
+  const angle = (index: number) => -Math.PI / 2 + (index * 2 * Math.PI) / n;
+  const point = (index: number, radius: number) => {
+    const a = angle(index);
+    return [cx + Math.cos(a) * radius, cy + Math.sin(a) * radius];
+  };
+  const polygon = items
+    .map((item, i) => point(i, (Math.max(0, Math.min(100, item.value)) / 100) * R).join(","))
+    .join(" ");
+
+  return (
+    <svg viewBox="0 0 300 300" width="100%" height="288" role="img" aria-label="核心指标雷达图">
+      {[0.25, 0.5, 0.75, 1].map((ratio) => (
+        <polygon
+          key={ratio}
+          points={items.map((_, i) => point(i, R * ratio).join(",")).join(" ")}
+          fill="none"
+          stroke="rgba(180,255,210,0.12)"
+          strokeWidth="1"
+        />
+      ))}
+      {items.map((_, i) => {
+        const [x, y] = point(i, R);
+        return <line key={i} x1={cx} y1={cy} x2={x} y2={y} stroke="rgba(180,255,210,0.1)" strokeWidth="1" />;
+      })}
+      <polygon points={polygon} fill="rgba(47,190,106,0.16)" stroke="#2fbe6a" strokeWidth="1.4" />
+      {items.map((item, i) => {
+        const [x, y] = point(i, (Math.max(0, Math.min(100, item.value)) / 100) * R);
+        return <circle key={i} cx={x} cy={y} r="2.6" fill="#5ee08f" />;
+      })}
+      {items.map((item, i) => {
+        const [x, y] = point(i, R + 24);
+        const anchor = Math.abs(x - cx) < 6 ? "middle" : x > cx ? "start" : "end";
+        return (
+          <text
+            key={item.label}
+            x={x}
+            y={y}
+            textAnchor={anchor}
+            dominantBaseline="middle"
+            fontSize="9.5"
+            fill="rgba(168,196,182,0.9)"
+            letterSpacing="0.04em"
+          >
+            {item.label}
+            <tspan fill="#eaf5ee" fontFamily="var(--font-mono)" dx="4">
+              {item.value.toFixed(0)}
+            </tspan>
+          </text>
+        );
+      })}
+      <circle cx={cx} cy={cy} r="1.6" fill="rgba(180,255,210,0.5)" />
+    </svg>
+  );
+}
+
+const PIE_COLORS = ["#2fbe6a", "#5ee08f", "#b6f36a", "#1f7f4c", "#7fd6a4", "#3f6f57"];
+
+function Donut({ data }: { data: Array<{ label: string; value: number }> }) {
+  const total = data.reduce((sum, item) => sum + item.value, 0) || 1;
+  const r = 62;
+  const width = 16;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+
+  return (
+    <div className="rpt-chart">
+      <svg viewBox="0 0 200 168" width="100%" height="168" role="img" aria-label="平台答案分布">
+        <g transform="translate(84,84) rotate(-90)">
+          <circle r={r} fill="none" stroke="rgba(180,255,210,0.08)" strokeWidth={width} />
+          {data.map((item, index) => {
+            const length = (item.value / total) * c;
+            const dash = `${Math.max(length - 2, 0)} ${c - Math.max(length - 2, 0)}`;
+            const node = (
+              <circle
+                key={item.label}
+                r={r}
+                fill="none"
+                stroke={PIE_COLORS[index % PIE_COLORS.length]}
+                strokeWidth={width}
+                strokeDasharray={dash}
+                strokeDashoffset={-offset}
+              />
+            );
+            offset += length;
+            return node;
+          })}
+        </g>
+        <text x="84" y="82" textAnchor="middle" fontSize="20" fill="#eaf5ee" fontFamily="var(--font-mono)">
+          {total}
+        </text>
+        <text x="84" y="98" textAnchor="middle" fontSize="8.5" fill="rgba(109,138,125,0.9)" letterSpacing="0.12em">
+          ANSWERS
+        </text>
+      </svg>
+      <div className="rpt-legend">
+        {data.map((item, index) => (
+          <span key={item.label}>
+            <i style={{ background: PIE_COLORS[index % PIE_COLORS.length] }} />
+            {item.label} {item.value}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HBars({ data, suffix = "" }: { data: Array<{ label: string; value: number; note?: string }>; suffix?: string }) {
+  const max = Math.max(...data.map((item) => item.value), 1);
+  return (
+    <div className="rpt-chart" style={{ display: "grid", gap: 12 }}>
+      {data.map((item) => (
+        <div
+          key={item.label}
+          style={{ display: "grid", gridTemplateColumns: "96px 1fr 74px", gap: 12, alignItems: "center" }}
+        >
+          <span style={{ fontSize: 12, color: "var(--ink-2)" }}>{item.label}</span>
+          <span style={{ height: 3, background: "var(--line)", borderRadius: 2, position: "relative" }}>
+            <i
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: `${(item.value / max) * 100}%`,
+                background: "rgba(94,224,143,0.6)",
+                borderRadius: 2,
+                display: "block",
+              }}
+            />
+          </span>
+          <span className="mono" style={{ fontSize: 12, textAlign: "right", color: "var(--ink-2)" }}>
+            {item.value}
+            {suffix}
+            {item.note && <span style={{ color: "var(--ink-4)", marginLeft: 6, fontSize: 11 }}>{item.note}</span>}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function ReportPage() {
   const params = useParams<{ id: string }>();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
-  const [showAllEvidence, setShowAllEvidence] = useState(false);
-  const [drafting, setDrafting] = useState(false);
 
   useEffect(() => {
     api<Report>(`/api/reports/${params.id}`)
@@ -108,554 +299,464 @@ export default function ReportPage() {
       .catch((err) => setError(err.message));
   }, [params.id]);
 
-  async function drafts() {
-    setDrafting(true);
-    try {
-      await api(`/api/reports/${params.id}/drafts`, { method: "POST" });
-      location.href = "/content";
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "草稿没有创建");
-      setDrafting(false);
-    }
+  if (error) return <p className="hint">{error}</p>;
+  if (!report) return <p className="loading">正在读取报告</p>;
+
+  const v2 = report.summary.v2;
+  const name = report.summary.target?.name || report.display_name || report.input_text;
+  const kind = report.detected_type === "brand" ? "品牌" : "品类";
+
+  if (!v2) {
+    return (
+      <div className="rpt">
+        <div className="rpt-head">
+          <h1 className="rpt-title">{name}-GEO 引擎诊断报告</h1>
+          <p className="rpt-sub">基于多平台 AI 搜索引擎的{kind}表现分析</p>
+        </div>
+        <p className="hint">这份报告生成于旧版，没有新版报表所需的数据。重新检测一次即可看到完整报告。</p>
+        <div className="row" style={{ marginTop: 16, justifyContent: "center" }}>
+          <Link className="button ghost sm" href="/reports">
+            返回列表
+          </Link>
+        </div>
+      </div>
+    );
   }
 
-  if (!report) return error ? <p className="hint">{error}</p> : <p className="loading">正在读取报告</p>;
+  const n = v2.narrative;
+  const date = report.finished_at ? new Date(report.finished_at) : null;
+  const dateText = date
+    ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+    : "—";
 
-  const rawMetrics = (report.summary.metrics || {}) as Record<string, unknown>;
-  const metrics: Record<string, Box | undefined> = {};
-  for (const [key, value] of Object.entries(rawMetrics)) {
-    if (value && typeof value === "object" && "num" in (value as Record<string, unknown>)) {
-      metrics[key] = value as Box;
-    }
-  }
-  const topBrands = (rawMetrics.top_brands || {}) as Record<string, string | null>;
-  const ranking = Array.isArray(rawMetrics.ranking)
-    ? (rawMetrics.ranking as Array<Record<string, unknown>>)
-    : [];
-  const compare = report.summary.compare;
-  const isCompare = report.template === "compare";
-  const isBrand = isCompare ? report.detected_type === "brand" : report.template === "brand";
-  // 品类检测里输入可能带品牌（「维达冰感湿巾」），这时核心指标是目标提及率，
-  // 其余品牌是竞品；只有纯品类输入才退回「品牌出现率」。
-  const hasTarget = !isBrand && Boolean(report.summary.metrics.target_mention);
-  const keys = isBrand
-    ? ["brand_mention", "top1", "top2", "top3", "ordered_ratio"]
-    : hasTarget
-    ? ["target_mention", "category_mention", "top1", "top2", "top3"]
-    : ["brand_presence", "category_mention", "top1", "top2", "top3"];
-
-  const sample = report.summary.sample;
-  const evidence = isCompare ? [] : report.summary.evidence || [];
-  const pairs = compare?.evidence_pairs || [];
-  const visibleEvidence = showAllEvidence ? evidence : evidence.slice(0, 4);
-  const visiblePairs = showAllEvidence ? pairs : pairs.slice(0, 3);
-
-  const clusterMeta = new Map<string, Slice>();
-  for (const item of report.summary.slices.clusters || []) clusterMeta.set(item.name, item);
-
-  const metaBits: Array<{ label: string; value: string }> = [
-    { label: "问题集版本", value: `v${report.query_set_version}` },
-    { label: "有效答案", value: `${sample.valid} / ${sample.planned}` },
+  const kpis = [
+    { label: "可见度", value: v2.metrics.visibility, hint: "目标出现的答案占比" },
+    { label: "推荐度", value: v2.metrics.recommend, hint: "进入推荐名单的占比" },
+    { label: "信源占比", value: v2.metrics.source_share, hint: "目标相关引用占全部引用" },
+    { label: "Top1 占比", value: v2.metrics.top1, hint: "目标排第 1 的答案占比" },
+    { label: "Top3 占比", value: v2.metrics.top3, hint: "目标进前 3 的答案占比" },
+    { label: "Top5 占比", value: v2.metrics.top5, hint: "目标进前 5 的答案占比" },
   ];
-  if (report.finished_at) {
-    metaBits.push({
-      label: "完成时间",
-      value: new Date(report.finished_at).toLocaleString("zh-CN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    });
-  }
-  if (report.official_url) {
-    metaBits.push({ label: "官网", value: report.official_url.replace(/^https?:\/\//, "") });
-  }
+
+  const radarItems = [
+    { label: "可见度", value: v2.metrics.visibility },
+    { label: "推荐度", value: v2.metrics.recommend },
+    { label: "信源占比", value: v2.metrics.source_share },
+    { label: "Top1", value: v2.metrics.top1 },
+    { label: "Top3", value: v2.metrics.top3 },
+    { label: "Top5", value: v2.metrics.top5 },
+  ];
+
+  const compareRows = [
+    { brand: name, visibility: v2.metrics.visibility, top3: v2.metrics.top3, isTarget: true },
+    ...v2.competitors.slice(0, 5).map((row) => ({
+      brand: row.brand,
+      visibility: row.visibility,
+      top3: row.top3,
+      isTarget: false,
+    })),
+  ];
+
+  const platformAnswers = v2.platforms.map((row) => ({
+    label: PLATFORM[row.name] || row.name,
+    value: row.answers,
+  }));
+
+  const sourceBars = v2.source_platforms.slice(0, 8).map((row) => ({ label: row.platform, value: row.count }));
+
+  const bestPlatform = v2.platforms[0];
+  const worstPlatform = v2.platforms[v2.platforms.length - 1];
+  const maxDimension = Math.max(...v2.dimensions.map((item) => item.visibility), 0);
+  const targetHead = name.length > 8 ? `${name.slice(0, 8)}…` : name;
 
   return (
-    <>
-      <header className="report-head rise rise-1">
-        {/* 小标签放用户输入的原词，不用 Brand / Category 这类内部类型名。
-            输入与展示名相同时，标题用「检测报告」，避免两行重复同一个词。 */}
-        <p className="kicker">{report.input_text || report.display_name}</p>
-        <h1 style={{ marginBottom: 0 }}>
-          {report.input_text && report.input_text !== report.display_name
-            ? report.display_name
-            : "检测报告"}
-        </h1>
-
-        <div className="report-meta">
-          <span className={isCompare ? "badge brand" : "badge"}>
-            {isCompare ? "前后对比" : isBrand ? "品牌检测" : "品类检测"}
+    <div className="rpt">
+      <div className="rpt-head">
+        <h1 className="rpt-title">{name}-GEO 引擎诊断报告</h1>
+        <p className="rpt-sub">基于多平台 AI 搜索引擎的{kind}表现分析</p>
+        <div className="rpt-meta">
+          <span>
+            报告日期<b>{dateText}</b>
           </span>
-          {sample.insufficient && <span className="badge warn">样本不足</span>}
-          {metaBits.map((bit) => (
-            <span key={bit.label} style={{ display: "inline-flex", gap: 6 }}>
-              <span style={{ color: "var(--ink-4)" }}>{bit.label}</span>
-              <span className="mono" style={{ color: "var(--ink-2)" }}>
-                {bit.value}
+          <span>
+            诊断机构<b>i2mago GEO 实验室</b>
+          </span>
+          <span>
+            数据量<b>{v2.overview.answers} 条回答 / {v2.overview.sources} 条信源</b>
+          </span>
+        </div>
+      </div>
+
+      {/* 01 */}
+      <Sect no="01" title="分析说明" lead={`${v2.overview.platforms} 个平台 · ${v2.overview.questions} 个问题`}>
+        <H3>报告概述</H3>
+        <p style={{ fontSize: 13.5, lineHeight: 1.95, color: "var(--ink-2)", margin: 0, maxWidth: "78ch" }}>
+          本报告基于{name}在 {v2.overview.platforms} 个主流 AI 搜索平台（
+          {v2.platforms.map((row) => PLATFORM[row.name] || row.name).join("、")}）的表现数据，通过{" "}
+          {v2.overview.questions} 个问题的采集，获得 {v2.overview.answers} 条 AI 回答数据，覆盖{" "}
+          {v2.overview.domains} 个信源站点，分析其在 AI 搜索生态中的{kind}表现与竞争位置。
+        </p>
+        {n.overview && <div className="rpt-note">{n.overview}</div>}
+
+        <H3>数据概况</H3>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "24%" }}>指标类型</th>
+              <th className="num" style={{ width: "16%" }}>
+                数值
+              </th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>数据总量</td>
+              <td className="num">{v2.overview.answers} 条</td>
+              <td className="dim">AI 回答总数</td>
+            </tr>
+            <tr>
+              <td>关键词数量</td>
+              <td className="num">{v2.overview.questions} 个</td>
+              <td className="dim">覆盖各维度的检测问题</td>
+            </tr>
+            <tr>
+              <td>AI 平台数量</td>
+              <td className="num">{v2.overview.platforms} 个</td>
+              <td className="dim">{v2.platforms.map((row) => PLATFORM[row.name] || row.name).join("、")}</td>
+            </tr>
+            <tr>
+              <td>核心竞品数量</td>
+              <td className="num">{v2.competitor_total} 个</td>
+              <td className="dim">AI 答案中出现过的同行业品牌</td>
+            </tr>
+            <tr>
+              <td>信源数量</td>
+              <td className="num">{v2.overview.sources} 个</td>
+              <td className="dim">去重后的引用链接，分布在 {v2.overview.domains} 个站点</td>
+            </tr>
+            <tr>
+              <td>数据完整性</td>
+              <td className="num">{pct(v2.overview.integrity)}</td>
+              <td className="dim">有效答案 ÷ 计划答案</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <H3>核心指标定义</H3>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "20%" }}>指标名称</th>
+              <th>定义说明</th>
+              <th style={{ width: "30%" }}>计算方式</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>可见度</td>
+              <td>目标出现在多少条 AI 回答中</td>
+              <td className="dim">提及目标的答案数 ÷ 有效答案数</td>
+            </tr>
+            <tr>
+              <td>推荐度</td>
+              <td>目标进入可排序推荐名单、并给出明确位次的比例</td>
+              <td className="dim">带位次的答案数 ÷ 有效答案数</td>
+            </tr>
+            <tr>
+              <td>信源占比</td>
+              <td>目标相关引用在全部引用中的比例</td>
+              <td className="dim">目标相关引用数 ÷ 总引用数</td>
+            </tr>
+            <tr>
+              <td>Top1 / Top3 / Top5 占比</td>
+              <td>目标排在相应位次的答案比例</td>
+              <td className="dim">目标进该位次的答案数 ÷ 有效答案数</td>
+            </tr>
+            <tr>
+              <td>AI 回答数</td>
+              <td>各平台成功返回的答案总数</td>
+              <td className="dim">直接统计</td>
+            </tr>
+          </tbody>
+        </table>
+      </Sect>
+
+      {/* 02 */}
+      <Sect no="02" title="数据总览" lead={`${v2.answers} 条回答`}>
+        <div className="rpt-kpis">
+          {kpis.map((item) => (
+            <div className="rpt-kpi" key={item.label}>
+              <span className="rpt-kpi-label">{item.label}</span>
+              <span className="rpt-kpi-num">
+                {item.value.toFixed(1)}
+                <i>%</i>
               </span>
-            </span>
+              <span className="rpt-kpi-hint">{item.hint}</span>
+            </div>
           ))}
         </div>
 
-        <div className="report-actions">
-          {report.can_retest && (
-            <Link className="button" href={`/reports/${report.id}/retest`}>
-              优化后再测
-            </Link>
-          )}
-          {report.baseline_report_id && (
-            <Link className="button ghost" href={`/reports/${report.baseline_report_id}`}>
-              查看基线
-            </Link>
-          )}
-          <button className="ghost" onClick={drafts} disabled={drafting}>
-            {drafting ? "正在排队" : "生成内容规划"}
-          </button>
-          <button className="ghost" onClick={() => window.print()}>
-            下载 PDF
-          </button>
+        <div className="rpt-grid" style={{ marginTop: 28 }}>
+          <div>
+            <H3>六大核心指标</H3>
+            <Radar items={radarItems} />
+          </div>
+          <div>
+            <H3>分维度表现</H3>
+            <HBars
+              data={v2.dimensions.map((row) => ({
+                label: row.name,
+                value: Number(row.visibility.toFixed(1)),
+                note: `${row.answers} 条`,
+              }))}
+              suffix="%"
+            />
+            <p className="muted" style={{ fontSize: 11.5, marginTop: 12 }}>
+              条长为可见度，右侧灰色为该维度答案数。
+            </p>
+          </div>
         </div>
-        {error && <p className="hint">{error}</p>}
-      </header>
 
-      {/* 总览 */}
-      <section className="rise rise-2">
-        <h2>{isCompare ? "总览对比" : "核心指标"}</h2>
+        <H3>AI 平台详细表现</H3>
+        <table>
+          <thead>
+            <tr>
+              <th>平台</th>
+              <th className="num">答案数</th>
+              <th className="num">可见度</th>
+              <th className="num">Top3</th>
+              <th className="num">平均位次</th>
+              <th className="num">信源数</th>
+            </tr>
+          </thead>
+          <tbody>
+            {v2.platforms.map((row) => (
+              <tr key={row.name}>
+                <td style={{ color: "var(--ink)" }}>{PLATFORM[row.name] || row.name}</td>
+                <td className="num">{row.answers}</td>
+                <td className="num">{pct(row.visibility)}</td>
+                <td className="num">{pct(row.top3)}</td>
+                <td className="num">{row.avg_rank ?? "—"}</td>
+                <td className="num">{row.sources}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Sect>
 
-        {compare ? (
-          <div className="compare-grid">
-            <div className="compare-row head">
-              <span>指标</span>
-              <span style={{ textAlign: "right" }}>基线</span>
-              <span style={{ textAlign: "right" }}>再测</span>
-              <span style={{ textAlign: "right" }}>差值</span>
-            </div>
-            {keys.map((key) => {
-              const row = compare.metrics[key];
-              const isTop = key.startsWith("top");
-              const topName = isBrand || isTop ? null : topBrands[key];
-              return (
-                <div className="compare-row" key={key}>
-                  <span className="name">
-                    {hasTarget && isTop ? `目标 ${NAMES[key]}` : NAMES[key]}
-                    {topName && (
-                      <span style={{ color: "var(--ink-4)", marginLeft: 6, fontSize: 12 }}>
-                        {topName}
-                      </span>
-                    )}
-                  </span>
-                  <span className="v base">{percent(row?.baseline)}</span>
-                  <span className="v">{percent(row?.retest)}</span>
-                  <span
-                    className={`v delta ${
-                      row?.delta === null || row?.delta === undefined
-                        ? ""
-                        : row.delta > 0
-                        ? "up"
-                        : row.delta < 0
-                        ? "down"
-                        : ""
-                    }`}
-                    style={{ fontWeight: 600 }}
-                  >
-                    {row?.delta === null || row?.delta === undefined ? (
-                      "—"
-                    ) : (
-                      <>
-                        {row.delta > 0 ? "↑" : row.delta < 0 ? "↓" : ""} {points(row.delta)}
-                      </>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="grid grid-metrics">
-            {keys.map((key) => {
-              const box = metrics[key];
-              const value = ratio(box as Box);
-              // Top1/2/3 现在是检测对象自己的位次，不能再挂"占据该位次的品牌"。
-              const topName = isBrand ? null : topBrands[key];
-              const isTop = key.startsWith("top");
-              const label = hasTarget && isTop ? `目标 ${NAMES[key]}` : NAMES[key];
-              return (
-                <div className={key === keys[0] ? "metric hi" : "metric"} key={key}>
-                  <b>{percent(box as Box)}</b>
-                  <span>{label}</span>
-                  {topName && !isTop && (
-                    <em className="frac" style={{ color: "var(--ink-3)" }}>
-                      {topName}
-                    </em>
+      {/* 03 */}
+      <Sect no="03" title="竞品分析" lead={`共 ${v2.competitor_total} 个品牌被提及`}>
+        <H3>{name} 与核心竞品对比</H3>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "26%" }}>品牌</th>
+              <th>可见度</th>
+              <th className="num" style={{ width: "14%" }}>
+                Top3
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {compareRows.map((row) => (
+              <tr key={row.brand}>
+                <td style={{ color: row.isTarget ? "var(--brand)" : "var(--ink-2)", fontWeight: row.isTarget ? 600 : 400 }}>
+                  {row.brand}
+                  {row.isTarget && (
+                    <span className="dim" style={{ marginLeft: 6, fontSize: 11 }}>
+                      检测对象
+                    </span>
                   )}
-                  <em className="frac" title={FORMULA[key]}>
-                    {box ? `${box.num} / ${box.den}` : "分母为 0"}
-                  </em>
-                  <div className="bar">
-                    <i style={{ width: `${value * 100}%` }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 平台拆分 */}
-      {!!report.summary.slices.providers?.length && (
-        <section className="reveal">
-          <h2>目标提及率 · 各平台表现</h2>
-          <div className="panel" style={{ marginTop: 0, padding: "16px 16px" }}>
-            <div className="provider-list">
-              {report.summary.slices.providers.map((item, index) => {
-                const m = item.metrics as Record<string, unknown>;
-                const target = (m.target_mention || m.brand_mention) as Box | undefined;
-                const presence = (m.brand_presence || m.category_mention) as Box | undefined;
-                const tops = ["top1", "top2", "top3"].map((k) => m[k] as Box | undefined);
-                const topRows = ((m.ranking || []) as Array<Record<string, unknown>>).slice(0, 3);
-                const label = PLATFORM[item.name] || item.name;
-                const main = target ?? presence;
-                return (
-                  <div className="provider-row provider-row-detail" key={item.name}>
-                    <span className="name">{label}</span>
-                    <span className="track">
+                </td>
+                <td>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 10, width: "100%" }}>
+                    <span style={{ flex: 1, height: 3, background: "var(--line)", borderRadius: 2, position: "relative" }}>
                       <i
-                        style={{ width: `${ratio(main) * 100}%`, ["--d" as string]: `${index * 90}ms` }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          width: `${Math.min(row.visibility, 100)}%`,
+                          background: row.isTarget ? "var(--brand)" : "rgba(168,196,182,0.5)",
+                          borderRadius: 2,
+                        }}
                       />
                     </span>
-                    <span className="val">
-                      {main ? percent(main) : <span style={{ color: "var(--warn)", fontSize: 11.5 }}>样本不足</span>}
+                    <span className="mono" style={{ fontSize: 12, width: 52, textAlign: "right" }}>
+                      {pct(row.visibility)}
                     </span>
-                    <div className="provider-detail">
-                      <span className="mono">
-                        {tops
-                          .map((box, i) => `T${i + 1} ${box ? String(box.num) : "0"}`)
-                          .join(" · ")}
-                      </span>
-                      {item.search && (
-                        <span className="mono" title="该平台模型自己规划的检索轮次与检索词数量">
-                          检索 {item.search.rounds} 轮 / {item.search.queries} 词
-                        </span>
-                      )}
-                      {!!topRows.length && (
-                        <span>
-                          前3：{topRows.map((row) => (
-                            <span key={String(row.brand)}>
-                              {Boolean(row.is_target) ? <b>{String(row.brand)}</b> : String(row.brand)}
-                            </span>
-                          )).reduce((acc: React.ReactNode[], x, i) => (i ? [...acc, "、", x] : [x]), [])}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-            有效答案分布：
-            {Object.entries(sample.by_provider).map(([name, count]) => (
-              <span key={name} className="mono" style={{ marginLeft: 10 }}>
-                {PLATFORM[name] || name} {count}
-              </span>
-            ))}
-          </p>
-        </section>
-      )}
-
-      {/* 检索留痕：模型自己规划出来的检索词，是 GEO 最直观的证据 */}
-      {!!(report.summary as { search_trace?: SearchTrace[] }).search_trace?.length && (
-        <section className="reveal">
-          <h2>AI 实际怎么搜的</h2>
-          <p className="muted" style={{ fontSize: 12.5, marginTop: -4, marginBottom: 14, maxWidth: "76ch" }}>
-            下面是各平台模型自己写出来的检索词，按维度归拢。判断一个维度为什么缺席，先看它有没有搜到「你这一类内容」。
-          </p>
-          <div style={{ display: "grid", gap: 14 }}>
-            {((report.summary as { search_trace?: SearchTrace[] }).search_trace || []).map((row) => (
-              <div className="panel" key={row.dimension} style={{ marginTop: 0, padding: "14px 16px" }}>
-                <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-                  <span style={{ fontSize: 13.5, fontWeight: 550 }}>{row.dimension}</span>
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
-                    {row.queries.length} 条 / 共 {row.total} 次
                   </span>
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  {row.queries.map((query) => (
-                    <span
-                      key={query.text}
-                      className="mono"
-                      style={{
-                        fontSize: 11.5,
-                        padding: "3px 9px",
-                        borderRadius: 999,
-                        border: "1px solid var(--line-2)",
-                        color: query.count > 1 ? "var(--ink-2)" : "var(--ink-3)",
-                      }}
-                    >
-                      {query.text}
-                      {query.count > 1 && <span style={{ color: "var(--brand)" }}> ×{query.count}</span>}
-                    </span>
-                  ))}
-                </div>
-              </div>
+                </td>
+                <td className="num">{pct(row.top3)}</td>
+              </tr>
             ))}
-          </div>
-        </section>
-      )}
+          </tbody>
+        </table>
 
-      {/* 排行榜（品类） */}
-      {ranking.length > 0 && (
-        <section className="reveal">
-          <h2>品牌提及排行</h2>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th style={{ width: 48 }}>#</th>
-                  <th>品牌</th>
-                  <th className="num">提及率</th>
-                  <th style={{ width: "26%" }}></th>
-                  <th className="num">Top1</th>
-                  <th className="num">Top2</th>
-                  <th className="num">Top3</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ranking.slice(0, 10).map((row, index) => {
-                  const box = row.mention as Box | undefined;
-                  const value = ratio(box);
+        <H3>竞争分析洞察</H3>
+        <div className="rpt-note">
+          <strong>竞争现状　</strong>
+          {n.competition.status}
+          <ol>
+            {n.competition.focus?.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ol>
+        </div>
+      </Sect>
+
+      {/* 04 */}
+      <Sect
+        no="04"
+        title="平台分析"
+        lead={`最佳表现：${bestPlatform ? PLATFORM[bestPlatform.name] || bestPlatform.name : "—"}`}
+      >
+        <div className="rpt-grid">
+          <div>
+            <H3>平台数据分布</H3>
+            <Donut data={platformAnswers} />
+          </div>
+          <div>
+            <H3>各平台信源数量</H3>
+            <HBars data={sourceBars} />
+            <p className="muted" style={{ fontSize: 11.5, marginTop: 12 }}>
+              信源数指该平台答案引用过的独立站点数，反映它检索的广度。
+            </p>
+          </div>
+        </div>
+
+        <div className="rpt-note" style={{ marginTop: 24 }}>
+          <strong>平台生态　</strong>
+          {n.platform.eco}
+        </div>
+        <div className="rpt-note">
+          <strong>表现分析　</strong>
+          最佳平台 <b style={{ color: "var(--brand)" }}>{n.platform.best}</b>
+          {worstPlatform && (
+            <>
+              ；最弱平台 <b style={{ color: "var(--warn)" }}>{PLATFORM[worstPlatform.name] || worstPlatform.name}</b>
+              （可见度 {pct(worstPlatform.visibility)}）
+            </>
+          )}
+          。
+          <br />
+          <strong>优化建议　</strong>
+          {n.platform.advice}
+        </div>
+      </Sect>
+
+      {/* 05 */}
+      <Sect no="05" title="信源分布" lead={`${v2.overview.domains} 个站点 · ${v2.overview.sources} 条引用`}>
+        <H3>Top 10 信源平台</H3>
+        <table>
+          <thead>
+            <tr>
+              <th>信源平台</th>
+              <th>类型</th>
+              <th className="num">总信源数</th>
+              <th className="num">{targetHead} 占比</th>
+              {v2.top_competitors.slice(0, 5).map((brand) => (
+                <th className="num" key={brand}>
+                  {brand.length > 6 ? `${brand.slice(0, 6)}…` : brand}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {v2.source_platforms.slice(0, 10).map((row) => (
+              <tr key={row.platform}>
+                <td style={{ color: "var(--ink)" }}>{row.platform}</td>
+                <td className="dim">{TYPE_TEXT[row.type] || row.type}</td>
+                <td className="num">{row.count}</td>
+                <td className="num" style={{ color: row.target_ratio > 0 ? "var(--brand)" : "var(--ink-4)" }}>
+                  {pct(row.target_ratio)}
+                </td>
+                {v2.top_competitors.slice(0, 5).map((brand) => {
+                  const hit = row.competitors.find((item) => item.brand === brand);
                   return (
-                    <tr key={String(row.brand)}>
-                      <td className="mono" style={{ color: index < 3 ? "var(--brand)" : "var(--ink-4)", fontSize: 12 }}>
-                        {String(index + 1).padStart(2, "0")}
-                      </td>
-                      <td style={{ fontWeight: 500, color: "var(--ink)", whiteSpace: "nowrap" }}>
-                        {String(row.brand)}
-                        {Boolean(row.is_target) && (
-                          <span className="badge brand" style={{ marginLeft: 6, fontSize: 11 }}>
-                            检测对象
-                          </span>
-                        )}
-                      </td>
-                      <td className="num">{percent(box)}</td>
-                      <td>
-                        <span className="track" style={{ display: "block", height: 3 }}>
-                          <i
-                            style={{
-                              width: `${value * 100}%`,
-                              ["--d" as string]: `${index * 50}ms`,
-                            }}
-                          />
-                        </span>
-                      </td>
-                      <td className="num" style={{ color: "var(--ink-3)" }}>
-                        {String(row.top1_count)}
-                      </td>
-                      <td className="num" style={{ color: "var(--ink-3)" }}>
-                        {String(row.top2_count)}
-                      </td>
-                      <td className="num" style={{ color: "var(--ink-3)" }}>
-                        {String(row.top3_count)}
-                      </td>
-                    </tr>
+                    <td className="num" key={brand} style={{ color: hit ? "var(--ink-2)" : "var(--ink-4)" }}>
+                      {hit ? pct(hit.ratio) : "—"}
+                    </td>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-          <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-            条形长度表示该品牌的提及率；TOP1 / TOP2 / TOP3 为占据该位次的次数。默认展示前 10 名。
-          </p>
-        </section>
-      )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+          占比 = 该平台的引用中，出现在「提及该品牌答案」里的比例。目标占比为 0，说明这个平台一次都没引用到与{name}相关的内容。
+        </p>
 
-      {/* 问题簇 */}
-      {!!report.summary.slices.clusters?.length && (
-        <section className="reveal">
-          <h2>问题簇拆分</h2>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>问题簇</th>
-                  <th className="num">{isBrand ? "品牌提及率" : hasTarget ? "目标提及率" : "品类提及率"}</th>
-                  <th className="num">{isBrand || hasTarget ? "Top1" : "品牌出现率"}</th>
-                  <th className="num">品类提及率</th>
-                  <th style={{ width: "34%" }}></th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...(report.summary.slices.clusters || [])]
-                  .sort(
-                    (a, b) =>
-                      ratio(a.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"]) -
-                      ratio(b.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"])
-                  )
-                  .map((item) => {
-                    const main = item.metrics[(isBrand && "brand_mention") || (hasTarget && "target_mention") || "category_mention"];
-                    const second = isBrand || hasTarget ? item.metrics.top1 : item.metrics.brand_presence;
-                    const third = item.metrics.category_mention;
-                    const value = ratio(main);
-                    return (
-                      <tr key={item.name}>
-                        <td style={{ fontWeight: 500, color: "var(--ink)" }}>{item.name}</td>
-                        <td className="num" style={{ color: value < 0.2 ? "var(--warn)" : "var(--ink)" }}>
-                          {percent(main)}
-                        </td>
-                        <td className="num" style={{ color: "var(--ink-3)" }}>
-                          {percent(second)}
-                        </td>
-                        <td className="num" style={{ color: "var(--ink-4)" }}>
-                          {percent(third)}
-                        </td>
-                        <td>
-                          <span className="track" style={{ height: 3 }}>
-                            <i style={{ width: `${value * 100}%` }} />
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
-          <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-            {hasTarget ? "按目标提及率从低到高排列，缺口在前。" : "按提及率从低到高排列，缺口在前。"}
-          </p>
-        </section>
-      )}
-
-      {/* 机会清单：被回答了但没提到检测对象的问题 */}
-      {(() => {
-        const gaps = ((report.summary as Record<string, unknown>).opportunities || []) as Array<{
-          question: string;
-          cluster: string;
-          providers: number;
-          leaders: string[];
-          state?: string;
-          target_hits?: number;
-        }>;
-        if (!gaps.length) return null;
-        return (
-          <section className="reveal">
-            <h2>机会清单</h2>
-            <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
-              这些问题 AI 给出了推荐，但检测对象没有出现在答案里——正是可以直接动手的地方。
-            </p>
-            <div className="table-wrap" style={{ marginTop: 14 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>问题</th>
-                    <th>问题簇</th>
-                    <th className="num">状态</th>
-                    <th>答案里出现的品牌</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {gaps.map((gap, index) => (
-                    <tr key={`${index}-${gap.question}`}>
-                      <td style={{ color: "var(--ink)" }}>{gap.question}</td>
-                      <td><span className="badge">{gap.cluster}</span></td>
-                      <td>
-                        <span className={`badge ${gap.state === "缺席" ? "danger" : "warn"}`}>
-                          {gap.state} {gap.target_hits}/{gap.providers}
-                        </span>
-                      </td>
-                      <td style={{ color: "var(--ink-3)" }}>{gap.leaders.join("、") || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        );
-      })()}
-
-      {/* 优化建议 */}
-      {!!report.advice?.length && (
-        <section className="reveal">
-          <h2>GEO 优化建议</h2>
-          {report.advice.map((item, index) => {
-            const cluster = clusterMeta.get(item.cluster);
-            return (
-              <article className={item.needs_evidence ? "advice-card needs" : "advice-card"} key={item.cluster}>
-                <span className="idx">{String(index + 1).padStart(2, "0")}</span>
-                <div className="body">
-                  <span className="cluster">{item.cluster}</span>
-                  <p>{item.text}</p>
-                  {item.direction && (
-                    <p style={{ marginTop: 10, fontSize: 13, color: "var(--ink-2)" }}>
-                      <span style={{ color: "var(--ink-4)" }}>内容方向：</span>{item.direction}
-                    </p>
-                  )}
-                  {!!item.topics?.length && (
-                    <p style={{ marginTop: 6, fontSize: 13, color: "var(--ink-2)" }}>
-                      <span style={{ color: "var(--ink-4)" }}>选题：</span>{item.topics.join("、")}
-                    </p>
-                  )}
-                  {item.channels && (
-                    <p style={{ marginTop: 6, fontSize: 13, color: "var(--ink-2)" }}>
-                      <span style={{ color: "var(--ink-4)" }}>发布：</span>{item.channels}
-                    </p>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </section>
-      )}
-
-      {isCompare && (
-        <section className="reveal">
-          <h2>基线 / 再测对照</h2>
-          {!visiblePairs.length && (
-            <div className="empty">
-              <span className="empty-mark">—</span>
-              <strong>没有可对照的摘录</strong>
-              <span style={{ fontSize: 13 }}>两侧都缺少有效答案原文。</span>
-            </div>
-          )}
-          {visiblePairs.map((item, index) => (
-            <article className="evidence-card" key={`${index}-${item.question}`}>
-              <p className="q">
-                <span className="badge">{PLATFORM[item.provider] || item.provider}</span>
-                <span>{item.question}</span>
-              </p>
-              <div style={{ display: "grid", gap: 8 }}>
-                <p className={item.baseline_excerpt ? "a" : "a none"}>
-                  <span style={{ color: "var(--ink-4)", fontSize: 11, letterSpacing: "0.1em" }}>基线</span>
-                  {"\n"}
-                  {item.baseline_excerpt || "无有效答案"}
-                </p>
-                <p className={item.retest_excerpt ? "a" : "a none"}>
-                  <span style={{ color: "var(--brand)", fontSize: 11, letterSpacing: "0.1em" }}>再测</span>
-                  {"\n"}
-                  {item.retest_excerpt || "无有效答案"}
-                </p>
-              </div>
-            </article>
-          ))}
-          {pairs.length > 3 && (
-            <button className="quiet" onClick={() => setShowAllEvidence((value) => !value)}>
-              {showAllEvidence ? "收起" : `展开全部 ${pairs.length} 条`}
-            </button>
-          )}
-        </section>
-      )}
-
-      <footer className="foot">
-        <span>
-          口径说明：分母为该切片的有效答案数。位次仅在有可解析推荐顺序时记录。
-          比例保留 1 位小数，差值为再测减基线，单位为百分点。
-        </span>
-        <div className="foot-links">
-          <Link href="/reports">全部报告</Link>
+        <H3>信源分析洞察</H3>
+        <div className="rpt-note">
+          <strong>优势信源　</strong>
+          {n.source.strength}
         </div>
-      </footer>
-    </>
+        <div className="rpt-note">
+          <strong>提升机会　</strong>
+          {n.source.opportunity}
+        </div>
+      </Sect>
+
+      {/* 06 */}
+      <Sect no="06" title="策略建议" lead={v2.labelled ? "由模型基于数据生成" : "规则兜底，仅供参考"}>
+        <H3>核心问题诊断</H3>
+        <div className="rpt-grid">
+          <div className="rpt-note" style={{ margin: 0 }}>
+            <strong>关键挑战　</strong>
+            {n.diagnosis.challenge}
+          </div>
+          <div className="rpt-note" style={{ margin: 0 }}>
+            <strong>机会点　</strong>
+            {n.diagnosis.opportunity}
+          </div>
+        </div>
+
+        <H3>整体优化策略</H3>
+        <div className="rpt-phases">
+          <div className="rpt-phase">
+            <span>短期 · 1 个月内</span>
+            <p>{n.strategy.short}</p>
+          </div>
+          <div className="rpt-phase">
+            <span>中期 · 1–3 个月</span>
+            <p>{n.strategy.mid}</p>
+          </div>
+          <div className="rpt-phase">
+            <span>长期 · 3–6 个月</span>
+            <p>{n.strategy.long}</p>
+          </div>
+        </div>
+
+        <div className="rpt-grid" style={{ marginTop: 20 }}>
+          <div className="rpt-note" style={{ margin: 0 }}>
+            <strong>信源布局　</strong>
+            {n.strategy.source_layout}
+          </div>
+          <div className="rpt-note" style={{ margin: 0 }}>
+            <strong>竞争壁垒　</strong>
+            {n.strategy.moat}
+          </div>
+        </div>
+        <div className="rpt-note">
+          <strong>标杆地位　</strong>
+          {n.strategy.benchmark}
+        </div>
+      </Sect>
+
+      <div className="row" style={{ justifyContent: "center", gap: 12, marginTop: 8 }}>
+        <Link className="button ghost sm" href="/content">
+          内容规划
+        </Link>
+        {report.can_retest && (
+          <Link className="button ghost sm" href={`/reports/${report.id}/retest`}>
+            发起再测
+          </Link>
+        )}
+        <Link className="button ghost sm" href="/reports">
+          返回列表
+        </Link>
+      </div>
+    </div>
   );
 }

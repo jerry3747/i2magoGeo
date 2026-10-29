@@ -103,6 +103,10 @@ class Settings(BaseSettings):
         return ROOT / "docs" / "prompts" / "geo-query-designer.md"
 
     @property
+    def report_insight_path(self) -> Path:
+        return ROOT / "docs" / "prompts" / "geo-report-insight.md"
+
+    @property
     def content_plan_path(self) -> Path:
         return ROOT / "docs" / "prompts" / "geo-content-plan.md"
 

@@ -616,6 +616,30 @@ async def step_report(task_id: str) -> None:
         if status != "failed":
             task.finished_at = utcnow()
         db.commit()
+
+        # 报告的第二层：指标口径、竞品、平台、信源，以及给报告页用的洞察。
+        # 这一步失败不影响报告本身，只是页面少一段分析。
+        if status != "failed":
+            report = db.query(Report).filter(Report.task_id == task.id).first()
+            if report:
+                try:
+                    from app.services.report_v2 import enrich
+
+                    rows = (
+                        db.query(Query)
+                        .filter(Query.query_set_id == task.query_set_id)
+                        .order_by(Query.position)
+                        .all()
+                    )
+                    questions = [{"text": row.text, "cluster": row.cluster} for row in rows]
+                    v2 = await enrich(db, report, deepseek_json, target.get("name") or "", questions)
+                    summary = dict(report.summary or {})
+                    summary["v2"] = v2
+                    report.summary = summary
+                    db.commit()
+                except Exception:
+                    logger.exception("报告 v2 数据生成失败 task=%s", task_id)
+                    db.rollback()
     finally:
         db.close()
 
