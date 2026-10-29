@@ -12,3 +12,4 @@ venv/
 .workbuddy/
 .DS_Store
 *.log
+exports/
