@@ -293,11 +293,11 @@ async def step_queries(task_id: str, llm) -> None:
     if detected == "brand":
         system = load_brand_query_prompt()
         user = (
-            f"请生成 {target} 条不带品牌名的泛类问题，落在地域榜单、行业实力、需求匹配三个维度。"
+            f"请生成 {target} 条不带品牌名的泛类问题，落在区域榜单、行业实力、业务匹配三个维度。"
             "这是品牌检测：问的是「想找一家公司/一个牌子时会不会想到我们」，不是买什么产品、看什么参数。"
             "不要设计具体产品的问题（价格、参数、型号、续航、维修、清洗、值不值都不要）。"
             "不得出现品牌名、公司名、产品名、型号、独有卖点，也不得出现竞品品牌名。"
-            "每条问题都要出现具体行业或品类叫法，不能只写上位说法；地域榜单要带 region 里的地名。\n"
+            "每条问题都要出现具体行业或品类叫法，不能只写上位说法；区域榜单要带 region 里的地名。\n"
             + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "industry", "main_business", "strengths", "region") if payload.get(key)})
         )
         raw = await llm(system, user)
@@ -730,7 +730,7 @@ def _merge_cognition(subject: Subject, site: dict, snippets: list[dict], model: 
                 "industry": str(context.get("industry") or ""),
                 "main_business": str(context.get("main_business") or ""),
                 "strengths": [str(item) for item in context.get("strengths") or []][:3],
-                # 地域榜单要按城市/省份出题，没有 region 就只能写全国范围。
+                # 区域榜单要按城市/省份出题，没有 region 就只能写全国范围。
                 "region": str(context.get("region") or ""),
             }
         )
