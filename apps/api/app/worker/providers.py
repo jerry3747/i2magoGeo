@@ -553,11 +553,18 @@ class QwenProvider:
         }
 
 
+# 全部可用平台。真正采样哪些由 ENABLED_PLATFORMS 决定——worker 调的是
+# default_providers()，不按配置过滤就会出现「界面只显示 4 个平台，后台却把
+# 关掉的平台也采了一遍」。
+ALL_PROVIDERS = (
+    DeepSeekProvider,
+    KimiProvider,
+    DoubaoProvider,
+    YuanbaoProvider,
+    QwenProvider,
+)
+
+
 def default_providers() -> list:
-    return [
-        DeepSeekProvider(),
-        KimiProvider(),
-        DoubaoProvider(),
-        YuanbaoProvider(),
-        QwenProvider(),
-    ]
+    enabled = set(get_settings().platform_names)
+    return [factory() for factory in ALL_PROVIDERS if factory.name in enabled]

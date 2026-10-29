@@ -18,6 +18,9 @@ from app.worker.http_retry import FatalProviderError
 
 logger = logging.getLogger("i2mago.extract")
 
+# 一批多少条答案。按实测：60 条输出的 JSON 约 4 万字，稳定；120 条就必坏。
+CHUNK_SIZE = 60
+
 EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何其他内容。
 
 给你若干段 AI 对问题的回答（每段有编号），以及这次检测的背景。你要对每一段分别提取提到的品牌或具体产品名，以及它们在推荐里的位次。
@@ -333,6 +336,19 @@ async def extract_mentions_batch(
     """
     if not answers:
         return []
+
+    # 超过这个条数就直接切批发，不要先赌一次整批：120 条一次性送出去，
+    # 输出十几万字，模型基本都会在某个引号上吐坏，白等三四分钟才走二分。
+    if len(answers) > CHUNK_SIZE:
+        parts = [answers[start : start + CHUNK_SIZE] for start in range(0, len(answers), CHUNK_SIZE)]
+        logger.info("答案 %d 条，按 %d 条一批分 %d 次抽取", len(answers), CHUNK_SIZE, len(parts))
+        output: list[list[dict]] = []
+        for part in parts:
+            chunk = await extract_mentions_batch(llm, part, targets, category, category_aliases)
+            if chunk is None:
+                return None
+            output.extend(chunk)
+        return output
 
     async def run(part: list[str]) -> list[list[dict]] | None:
         try:
