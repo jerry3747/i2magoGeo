@@ -212,7 +212,6 @@ def _fallback_plan(plan_input: dict) -> dict:
         "地域榜单": ["本地媒体", "知乎"],
         "行业实力": ["行业媒体", "公众号"],
         "需求匹配": ["知乎", "公众号"],
-        "选型对比": ["知乎", "官网"],
     }
     for row in rows:
         if row.get("mention", 0) >= BENCH_PCT:
