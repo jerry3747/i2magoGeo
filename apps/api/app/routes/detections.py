@@ -30,6 +30,8 @@ DETAIL = {
     "network": "网络异常，可以重试",
     "no_search": "平台没有返回引用来源，已重试仍失败",
     "cognition_llm_unavailable": "内部推理模型不可用，无法建立认知，请稍后重试",
+    "cognition_no_material": "官网没有读到正文，也没检索到公开资料，无法建立认知。检查链接是否可访问后重试",
+    "cognition_no_category": "没能判断出行业或品类，无法设计问题。可以补充一句主营业务描述后重试",
 }
 # 平台返回的 HTTP 错误码 → 给用户看的原因
 HTTP_DETAIL = {

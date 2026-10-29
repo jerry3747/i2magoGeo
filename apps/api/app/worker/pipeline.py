@@ -179,6 +179,11 @@ async def step_cognition(task_id: str, llm, providers) -> None:
             site = await fetch_site(official)
 
     snippets = await _public_snippets(subject_text(db_subject_text(task_id)), providers)
+    # 品牌检测的认知必须建立在真实材料上：官网正文和公开检索摘录都没有，
+    # 就只能从链接本身猜，猜出来的 category/行业会把后面 30 条问题全带偏。
+    # 这种情况直接停在这一步，别继续往下跑。
+    if detected == "brand" and not site.get("text") and not snippets:
+        raise StepFailed("running_cognition", "cognition_no_material")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -217,6 +222,9 @@ async def step_cognition(task_id: str, llm, providers) -> None:
         if (not isinstance(model, dict) or model.get("unavailable")) and not (site.get("text") or snippets):
             raise StepFailed("running_cognition", "cognition_llm_unavailable")
         payload = _merge_cognition(subject, site, snippets, model if isinstance(model, dict) else {"unavailable": True})
+        # 没有品类/行业就设计不出合格问题，宁可停在这里。
+        if not (payload.get("category") or payload.get("industry")):
+            raise StepFailed("running_cognition", "cognition_no_category")
         if not (subject.input_text or site.get("text") or snippets):
             raise StepFailed("running_cognition", "no_source_text")
         subject.display_name = payload["display_name"][:200]
@@ -247,8 +255,12 @@ async def _public_snippets(text: str, providers) -> list[dict]:
     snippets = []
     for provider in providers:
         try:
-            results = await with_retry(lambda provider=provider: provider.search(text[:128], text))
-        except Exception:
+            # 新签名只有一个检索词：检索词由模型自己规划，这里只是给认知补公开材料。
+            results = await with_retry(lambda provider=provider: provider.search(text[:128]))
+        except Exception as exc:
+            # 单平台失败不连坐，但必须留痕——签名对不上这种代码问题
+            # 曾经被这句静默吞掉，导致认知在没有材料的情况下继续往下跑。
+            logger.warning("认知阶段检索失败 %s：%s", getattr(provider, "name", "?"), exc)
             continue
         for item in results[:3]:
             if item.get("url") and item.get("snippet"):
@@ -284,7 +296,6 @@ async def step_queries(task_id: str, llm) -> None:
             f"请生成 {target} 条不带品牌名的泛类问题，落在地域榜单、行业实力、需求匹配、选型对比四个维度。"
             "这是品牌检测：问的是「想找一家公司/一个牌子时会不会想到我们」，不是买什么产品、看什么参数。"
             "不要设计具体产品的问题（价格、参数、型号、续航、维修、清洗、值不值都不要）。"
-            "每条配 3 个同义不同形的完整问句作为搜索词。"
             "不得出现品牌名、公司名、产品名、型号、独有卖点，也不得出现竞品品牌名。"
             "每条问题都要出现具体行业或品类叫法，不能只写上位说法；地域榜单要带 region 里的地名。\n"
             + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "industry", "main_business", "strengths", "region") if payload.get(key)})
@@ -309,7 +320,7 @@ async def step_queries(task_id: str, llm) -> None:
         system = load_query_prompt()
         user = (
             f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
-            "每条配 3 个同义不同形的搜索词。品牌名不要写进问题和搜索词。"
+            "一条问题就是用户原样问 AI 的一句话，写成完整问句，不要再配搜索词。"
             "除场景方案外，其余维度必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
             + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions", "industry", "main_business", "strengths") if payload.get(key)})
         )

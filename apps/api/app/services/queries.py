@@ -141,7 +141,6 @@ _PRODUCT_DETAIL_TERMS = (
     "多少钱", "价格", "价位", "性价比", "参数", "型号", "功率", "续航", "充电",
     "材质", "重量", "尺寸", "配件", "维修", "保修", "售后", "寿命", "清洗", "保养",
 )
-SEARCH_VARIANTS = 3
 # 场景方案必须带购买意图，否则 AI 会答成通识科普，品牌必然缺席。
 PURCHASE_CUES = (
     "推荐", "牌子", "品牌", "买", "哪款", "哪个", "选购", "好物", "神器",
@@ -149,38 +148,22 @@ PURCHASE_CUES = (
 )
 
 
-def _clean_terms(raw_terms, fallback: str, banned: list[str], leaked: list[str]) -> list[str]:
-    """取出一条问题的三个搜索词，过滤禁用词与重复，不足三个用问题本身补齐。"""
-    if isinstance(raw_terms, str):
-        raw_terms = [raw_terms]
-    terms: list[str] = []
-    seen: set[str] = set()
-    for value in raw_terms or []:
-        text = str(value or "").strip()
-        if not text:
-            continue
-        hit = _banned_hit(text, banned)
-        if hit:
-            leaked.append(hit)
-            continue
-        key = normalize_query(text)
-        # 只做搜索词之间的去重。允许某个搜索词与问题本身相同——
-        # 用户给的示例里搜索词1 常常就是问题原句，这是正常的。
-        if key in seen:
-            continue
-        seen.add(key)
-        terms.append(search_text_for(text, limit=128))
-    while len(terms) < SEARCH_VARIANTS:
-        terms.append(search_text_for(fallback, limit=128))
-    return terms[:SEARCH_VARIANTS]
+def search_unit(question: str) -> str:
+    """一条问题就是一个检索单元。
+
+    检索词不再由出题阶段枚举三个变体——采样时只有一条问题，怎么搜由平台模型
+    自己规划。这里保留一个由问题本身规范出的检索串，用于问题集展示和检索覆盖
+    分析，也兼容旧字段。
+    """
+    return search_text_for(question, limit=128)
 
 
 def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[list[dict], list[str]]:
     """解析四维度问题集，返回通过的问题与命中的禁用词。
 
-    每条形如 {question, dimension, search_terms[3]}。这里不复用旧的提问式校验：
+    每条形如 {question, dimension}。这里不复用旧的提问式校验：
     新格式的问题标签是「军训降温」这类短语，不满足「完整问句」的长度与问号要求；
-    品类不升维的检查改为在问题与三个搜索词的合并文本上判断。
+    品类不升维的检查改为在问题文本上判断。
     """
     leaked: list[str] = []
     seen: set[str] = set()
@@ -213,8 +196,7 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
         if hit:
             leaked.append(hit)
             continue
-        terms = _clean_terms(item.get("search_terms") or item.get("搜索词"), question, banned, leaked)
-        blob = f"{question} {' '.join(terms)}"
+        blob = question
         if dimension == "场景方案":
             # 场景方案只写「场景 + 功能 + 买什么」，一旦点了品类就变成在问湿巾，
             # 既和购物推荐重复，也测不出 AI 会不会主动想到这个品类。
@@ -238,8 +220,8 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
             {
                 "cluster": dimension,
                 "text": question,
-                "search_text": terms[0],
-                "search_texts": terms,
+                "search_text": search_unit(question),
+                "search_texts": [search_unit(question)],
                 "intent": dimension,
                 "funnel_stage": "",
                 "desired_mention_angle": "",
@@ -292,8 +274,8 @@ def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tup
         if hit:
             leaked.append(hit)
             continue
-        terms = _clean_terms(item.get("search_terms"), question, banned, leaked)
-        blob = f"{question} {' '.join(terms)}"
+
+        blob = question
         # 锚定行业或品类：只写「找一家靠谱的公司」这种，答案没法归到这个行业。
         if anchors and not any(token in blob for token in anchors):
             continue
@@ -309,8 +291,8 @@ def accept_brand_questions(payload: dict, banned: list[str], target: int) -> tup
             {
                 "cluster": dimension,
                 "text": question,
-                "search_text": terms[0],
-                "search_texts": terms,
+                "search_text": search_unit(question),
+                "search_texts": [search_unit(question)],
                 "intent": dimension,
                 "funnel_stage": "",
                 "desired_mention_angle": "",

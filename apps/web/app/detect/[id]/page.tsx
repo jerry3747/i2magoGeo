@@ -396,12 +396,12 @@ function branchesFor(data: Progress, index: number, live: number): Branch[] {
   }
   if (index === 2) {
     const queries = data.queries || [];
-    if (!queries.length) return [{ title: "正在构建关键词", lines: ["按维度写不带品牌名的问法，每个意图三条检索变体"] }];
+    if (!queries.length) return [{ title: "正在构建关键词", lines: ["按维度写不带品牌名的问法，一条问题就是一次真实提问"] }];
     const groups = new Map<string, string[]>();
     for (const query of queries) {
       const bucket = groups.get(query.cluster) || [];
-      const terms = (query.search_terms || []).filter(Boolean);
-      bucket.push(terms.length > 1 ? `${query.text}｜搜索词：${terms.join(" / ")}` : query.text);
+      // 一条问题就是一个检索单元，检索词由平台模型自己规划，这里不再列变体。
+      bucket.push(query.text);
       groups.set(query.cluster, bucket);
     }
     return Array.from(groups.entries()).map(([title, items]) => ({ title, items }));
