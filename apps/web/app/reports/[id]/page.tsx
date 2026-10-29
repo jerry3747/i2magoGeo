@@ -27,16 +27,26 @@ type V2Platform = {
   name: string;
   answers: number;
   visibility: number;
+  recommend: number;
+  top1: number;
   top3: number;
+  top5: number;
+  source_share: number;
   avg_rank: number | null;
   sources: number;
+  cites: number;
+  source_top: Array<{ platform: string; count: number; ratio: number }>;
 };
 
 type V2Competitor = {
   brand: string;
   answers: number;
   visibility: number;
+  recommend: number;
+  source_share: number;
+  top1: number;
   top3: number;
+  top5: number;
   avg_rank: number | null;
   peer?: boolean | null;
   type?: string;
@@ -348,11 +358,24 @@ export default function ReportPage() {
   ];
 
   const compareRows = [
-    { brand: name, visibility: v2.metrics.visibility, top3: v2.metrics.top3, isTarget: true },
+    {
+      brand: name,
+      visibility: v2.metrics.visibility,
+      recommend: v2.metrics.recommend,
+      source_share: v2.metrics.source_share,
+      top1: v2.metrics.top1,
+      top3: v2.metrics.top3,
+      top5: v2.metrics.top5,
+      isTarget: true,
+    },
     ...v2.competitors.slice(0, 5).map((row) => ({
       brand: row.brand,
       visibility: row.visibility,
+      recommend: row.recommend,
+      source_share: row.source_share,
+      top1: row.top1,
       top3: row.top3,
+      top5: row.top5,
       isTarget: false,
     })),
   ];
@@ -362,7 +385,6 @@ export default function ReportPage() {
     value: row.answers,
   }));
 
-  const sourceBars = v2.source_platforms.slice(0, 8).map((row) => ({ label: row.platform, value: row.count }));
 
   const bestPlatform = v2.platforms[0];
   const worstPlatform = v2.platforms[v2.platforms.length - 1];
@@ -396,7 +418,6 @@ export default function ReportPage() {
           {v2.overview.questions} 个问题的采集，获得 {v2.overview.answers} 条 AI 回答数据，覆盖{" "}
           {v2.overview.domains} 个信源站点，分析其在 AI 搜索生态中的{kind}表现与竞争位置。
         </p>
-        {n.overview && <div className="rpt-note">{n.overview}</div>}
 
         <H3>数据概况</H3>
         <table>
@@ -523,26 +544,31 @@ export default function ReportPage() {
           <thead>
             <tr>
               <th>平台</th>
-              <th className="num">答案数</th>
               <th className="num">可见度</th>
+              <th className="num">推荐度</th>
+              <th className="num">信源量占比</th>
+              <th className="num">Top1</th>
               <th className="num">Top3</th>
-              <th className="num">平均位次</th>
-              <th className="num">信源数</th>
+              <th className="num">Top5</th>
             </tr>
           </thead>
           <tbody>
             {v2.platforms.map((row) => (
               <tr key={row.name}>
                 <td style={{ color: "var(--ink)" }}>{PLATFORM[row.name] || row.name}</td>
-                <td className="num">{row.answers}</td>
                 <td className="num">{pct(row.visibility)}</td>
+                <td className="num">{pct(row.recommend)}</td>
+                <td className="num">{pct(row.source_share)}</td>
+                <td className="num">{pct(row.top1)}</td>
                 <td className="num">{pct(row.top3)}</td>
-                <td className="num">{row.avg_rank ?? "—"}</td>
-                <td className="num">{row.sources}</td>
+                <td className="num">{pct(row.top5)}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+          信源量占比 = 该平台答案引用的条目数 ÷ 全部引用数，反映它检索的密度。
+        </p>
       </Sect>
 
       {/* 03 */}
@@ -551,11 +577,13 @@ export default function ReportPage() {
         <table>
           <thead>
             <tr>
-              <th style={{ width: "26%" }}>品牌</th>
-              <th>可见度</th>
-              <th className="num" style={{ width: "14%" }}>
-                Top3
-              </th>
+              <th style={{ width: "18%" }}>品牌</th>
+              <th style={{ width: "26%" }}>可见度</th>
+              <th className="num">推荐度</th>
+              <th className="num">信源占比</th>
+              <th className="num">Top1</th>
+              <th className="num">Top3</th>
+              <th className="num">Top5</th>
             </tr>
           </thead>
           <tbody>
@@ -587,7 +615,11 @@ export default function ReportPage() {
                     </span>
                   </span>
                 </td>
+                <td className="num">{pct(row.recommend)}</td>
+                <td className="num">{pct(row.source_share)}</td>
+                <td className="num">{pct(row.top1)}</td>
                 <td className="num">{pct(row.top3)}</td>
+                <td className="num">{pct(row.top5)}</td>
               </tr>
             ))}
           </tbody>
@@ -611,37 +643,102 @@ export default function ReportPage() {
         title="平台分析"
         lead={`最佳表现：${bestPlatform ? PLATFORM[bestPlatform.name] || bestPlatform.name : "—"}`}
       >
-        <div className="rpt-grid">
+        <H3>各平台详细表现</H3>
+        <table>
+          <thead>
+            <tr>
+              <th>平台</th>
+              <th className="num">AI 回答数</th>
+              <th className="num">可见度</th>
+              <th className="num">推荐度</th>
+              <th className="num">Top1 占比</th>
+            </tr>
+          </thead>
+          <tbody>
+            {v2.platforms.map((row) => (
+              <tr key={row.name}>
+                <td style={{ color: "var(--ink)" }}>{PLATFORM[row.name] || row.name}</td>
+                <td className="num">{row.answers}</td>
+                <td className="num">{pct(row.visibility)}</td>
+                <td className="num">{pct(row.recommend)}</td>
+                <td className="num">{pct(row.top1)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="rpt-grid" style={{ marginTop: 26 }}>
           <div>
             <H3>平台数据分布</H3>
             <Donut data={platformAnswers} />
           </div>
           <div>
-            <H3>各平台信源数量</H3>
-            <HBars data={sourceBars} />
-            <p className="muted" style={{ fontSize: 11.5, marginTop: 12 }}>
-              信源数指该平台答案引用过的独立站点数，反映它检索的广度。
-            </p>
+            <H3>平台生态分析</H3>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.9, color: "var(--ink-2)" }}>{n.platform.eco}</p>
+            <div className="rpt-note" style={{ marginTop: 14 }}>
+              <strong>表现分析　</strong>
+              最佳平台 <b style={{ color: "var(--brand)" }}>{n.platform.best}</b>
+              {worstPlatform && (
+                <>
+                  ；最弱平台{" "}
+                  <b style={{ color: "var(--warn)" }}>{PLATFORM[worstPlatform.name] || worstPlatform.name}</b>
+                  （可见度 {pct(worstPlatform.visibility)}）
+                </>
+              )}
+              。<br />
+              <strong>优化建议　</strong>
+              {n.platform.advice}
+            </div>
           </div>
         </div>
 
-        <div className="rpt-note" style={{ marginTop: 24 }}>
-          <strong>平台生态　</strong>
-          {n.platform.eco}
-        </div>
-        <div className="rpt-note">
-          <strong>表现分析　</strong>
-          最佳平台 <b style={{ color: "var(--brand)" }}>{n.platform.best}</b>
-          {worstPlatform && (
-            <>
-              ；最弱平台 <b style={{ color: "var(--warn)" }}>{PLATFORM[worstPlatform.name] || worstPlatform.name}</b>
-              （可见度 {pct(worstPlatform.visibility)}）
-            </>
-          )}
-          。
-          <br />
-          <strong>优化建议　</strong>
-          {n.platform.advice}
+        <H3>各平台信源分布</H3>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: -4, marginBottom: 14 }}>
+          每个平台引用最多的前十个信源站点，括号内为该信源占本平台引用的比例。
+        </p>
+        <div className="rpt-grid">
+          {v2.platforms.map((row) => (
+            <div key={row.name}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "baseline",
+                  paddingBottom: 8,
+                  borderBottom: "1px solid var(--line-2)",
+                  marginBottom: 8,
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: "var(--ink)", fontWeight: 550 }}>
+                  {PLATFORM[row.name] || row.name}
+                </span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
+                  {row.sources} 个站点 / {row.cites ?? 0} 条引用
+                </span>
+              </div>
+              <div style={{ display: "grid", gap: 6 }}>
+                {(row.source_top || []).map((item, index) => (
+                  <div
+                    key={item.platform}
+                    style={{ display: "grid", gridTemplateColumns: "16px 1fr auto", gap: 8, fontSize: 12 }}
+                  >
+                    <span className="mono" style={{ color: "var(--ink-4)", fontSize: 10.5 }}>
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <span style={{ color: "var(--ink-2)" }}>{item.platform}</span>
+                    <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11 }}>
+                      {item.count} · {pct(item.ratio)}
+                    </span>
+                  </div>
+                ))}
+                {!(row.source_top || []).length && (
+                  <span className="dim" style={{ fontSize: 12 }}>
+                    这个平台没有可用的引用数据。
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </Sect>
 

@@ -98,7 +98,19 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
         name = sample.get("provider") or ""
         bucket = providers.setdefault(
             name,
-            {"name": name, "answers": 0, "mentioned": 0, "ranked": 0, "top3": 0, "ranks": [], "sources": set()},
+            {
+                "name": name,
+                "answers": 0,
+                "mentioned": 0,
+                "ranked": 0,
+                "top1": 0,
+                "top3": 0,
+                "top5": 0,
+                "ranks": [],
+                "cites": 0,
+                "sources": set(),
+                "domains": {},
+            },
         )
         bucket["answers"] += 1
         if _mentioned(sample):
@@ -107,24 +119,38 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
         if rank is not None:
             bucket["ranked"] += 1
             bucket["ranks"].append(rank)
+            if rank == 1:
+                bucket["top1"] += 1
             if rank <= 3:
                 bucket["top3"] += 1
+            if rank <= 5:
+                bucket["top5"] += 1
         for cite in sample.get("citations") or []:
+            bucket["cites"] += 1
             domain = domain_of(cite.get("url") or "")
             if domain:
                 bucket["sources"].add(domain)
-    platforms = [
-        {
-            "name": row["name"],
-            "answers": row["answers"],
-            "visibility": _pct(row["mentioned"], row["answers"]),
-            "top3": _pct(row["top3"], row["answers"]),
-            "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
-            "sources": len(row["sources"]),
-        }
-        for row in providers.values()
-    ]
-    platforms.sort(key=lambda item: -item["visibility"])
+                bucket["domains"][domain] = bucket["domains"].get(domain, 0) + 1
+    platform_rows = []
+    for row in providers.values():
+        platform_rows.append(
+            {
+                "name": row["name"],
+                "answers": row["answers"],
+                "visibility": _pct(row["mentioned"], row["answers"]),
+                "recommend": _pct(row["ranked"], row["answers"]),
+                "top1": _pct(row["top1"], row["answers"]),
+                "top3": _pct(row["top3"], row["answers"]),
+                "top5": _pct(row["top5"], row["answers"]),
+                "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
+                "cites": row["cites"],
+                "sources": len(row["sources"]),
+                "source_share": _pct(row["cites"], total_cites),
+                "_domains": row["domains"],
+            }
+        )
+    # 页面按可见度从高到低读，指标本身不受顺序影响。
+    platforms = sorted(platform_rows, key=lambda item: -item["visibility"])
 
     # 维度
     clusters: dict[str, dict] = {}
@@ -156,19 +182,41 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
             if not name or item.get("is_target") or name in seen:
                 continue
             seen.add(name)
-            bucket = brands.setdefault(name, {"brand": name, "answers": 0, "top3": 0, "ranks": []})
+            bucket = brands.setdefault(
+                name,
+                {"brand": name, "answers": 0, "ranked": 0, "top1": 0, "top3": 0, "top5": 0, "ranks": [], "cites": 0},
+            )
             bucket["answers"] += 1
             rank = item.get("rank")
             if isinstance(rank, int) and rank > 0:
+                bucket["ranked"] += 1
                 bucket["ranks"].append(rank)
+                if rank == 1:
+                    bucket["top1"] += 1
                 if rank <= 3:
                     bucket["top3"] += 1
+                if rank <= 5:
+                    bucket["top5"] += 1
+    # 竞品的信源占比：出现在「提及该品牌答案」里的引用 ÷ 全部引用
+    competitor_cites: dict[str, int] = {}
+    for sample in samples:
+        names = {
+            (item.get("brand_name") or "").strip()
+            for item in sample.get("mentions") or []
+            if (item.get("brand_name") or "").strip() and not item.get("is_target")
+        }
+        for name in names:
+            competitor_cites[name] = competitor_cites.get(name, 0) + len(sample.get("citations") or [])
     competitors = [
         {
             "brand": row["brand"],
             "answers": row["answers"],
             "visibility": _pct(row["answers"], answers),
+            "recommend": _pct(row["ranked"], answers),
+            "source_share": _pct(competitor_cites.get(row["brand"], 0), total_cites),
+            "top1": _pct(row["top1"], answers),
             "top3": _pct(row["top3"], answers),
+            "top5": _pct(row["top5"], answers),
             "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
         }
         for row in brands.values()
@@ -386,6 +434,25 @@ async def enrich(db, task_id, llm, target: str, questions: list[dict]) -> dict:
         if patch and patch.get("platform"):
             row["platform"] = patch["platform"]
             row["type"] = patch["type"]
+
+    # 平台内部的信源分布：该平台的引用来自哪些信源平台，取前十。
+    domain_platform = {row["domain"]: row["platform"] for row in source_rows}
+    for row in data["platforms"]:
+        counts = row.pop("_domains", {}) or {}
+        aggregate: dict[str, int] = {}
+        for domain, count in counts.items():
+            label = domain_platform.get(domain) or _label(domain)[0]
+            aggregate[label] = aggregate.get(label, 0) + count
+        total = sum(aggregate.values()) or 1
+        # 长尾站点排到最后，别让它压住能用来做决策的具体平台。
+        ordered = sorted(
+            aggregate.items(),
+            key=lambda kv: (kv[0] in {"其他站点", "长尾站点"}, -kv[1]),
+        )
+        row["source_top"] = [
+            {"platform": name, "count": count, "ratio": _pct(count, total)}
+            for name, count in ordered[:10]
+        ]
 
     # 按平台聚合（同一平台下多个域名合并），页面看的是平台维度。
     platforms: dict[str, dict] = {}
