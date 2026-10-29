@@ -297,20 +297,20 @@ def _fallback_narrative(data: dict, target: str) -> dict:
     }
 
 
-async def enrich(db, report, llm, target: str, questions: list[dict]) -> dict:
-    """在报告摘要上补一层 v2 数据（指标、竞品、平台、信源、洞察）。"""
+async def enrich(db, task_id, llm, target: str, questions: list[dict]) -> dict:
+    """算出报告的第二层数据（指标、竞品、平台、信源、洞察）。
+
+    只依赖 task_id，不依赖报告行——这样可以在落库前就算完，避免出现
+    「报告已生成但新版数据还没写进去」的空窗。
+    """
     from app.models import Mention, Query, Sample
 
-    rows = (
-        db.query(Sample)
-        .filter(Sample.task_id == report.task_id, Sample.status == "succeeded")
-        .all()
-    )
+    rows = db.query(Sample).filter(Sample.task_id == task_id, Sample.status == "succeeded").all()
     # 问题集按任务的 query_set 取，一次查完，避免逐条查。
     from app.models import Task
 
     queries: dict = {}
-    task = db.get(Task, report.task_id)
+    task = db.get(Task, task_id)
     if task and task.query_set_id:
         queries = {row.id: row for row in db.query(Query).filter(Query.query_set_id == task.query_set_id).all()}
 

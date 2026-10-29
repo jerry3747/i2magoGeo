@@ -612,34 +612,29 @@ async def step_report(task_id: str) -> None:
             "category": str(payload.get("category") or ""),
             "aliases": [str(item) for item in payload.get("target_aliases") or []],
         }
-        status = finish_report(db, task, template, verified, baseline, target)
+        # 报告的第二层数据（指标口径、竞品、平台、信源、洞察）必须在落库前算完。
+        # 否则会出现「报告已生成、新版数据还没写进去」的空窗，页面会误报旧版。
+        v2 = None
+        try:
+            from app.services.report_v2 import enrich
+
+            rows = (
+                db.query(Query)
+                .filter(Query.query_set_id == task.query_set_id)
+                .order_by(Query.position)
+                .all()
+            )
+            questions = [{"text": row.text, "cluster": row.cluster} for row in rows]
+            v2 = await enrich(db, task.id, deepseek_json, target.get("name") or "", questions)
+        except Exception:
+            # 这一步失败不影响报告主体，页面会退回「旧版」提示。
+            logger.exception("报告 v2 数据生成失败 task=%s", task_id)
+            db.rollback()
+
+        status = finish_report(db, task, template, verified, baseline, target, v2)
         if status != "failed":
             task.finished_at = utcnow()
         db.commit()
-
-        # 报告的第二层：指标口径、竞品、平台、信源，以及给报告页用的洞察。
-        # 这一步失败不影响报告本身，只是页面少一段分析。
-        if status != "failed":
-            report = db.query(Report).filter(Report.task_id == task.id).first()
-            if report:
-                try:
-                    from app.services.report_v2 import enrich
-
-                    rows = (
-                        db.query(Query)
-                        .filter(Query.query_set_id == task.query_set_id)
-                        .order_by(Query.position)
-                        .all()
-                    )
-                    questions = [{"text": row.text, "cluster": row.cluster} for row in rows]
-                    v2 = await enrich(db, report, deepseek_json, target.get("name") or "", questions)
-                    summary = dict(report.summary or {})
-                    summary["v2"] = v2
-                    report.summary = summary
-                    db.commit()
-                except Exception:
-                    logger.exception("报告 v2 数据生成失败 task=%s", task_id)
-                    db.rollback()
     finally:
         db.close()
 

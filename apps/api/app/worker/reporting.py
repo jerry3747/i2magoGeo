@@ -358,7 +358,15 @@ def _sample_overview(db, task: Task, valid: int) -> dict:
     }
 
 
-def finish_report(db, task: Task, template: str, verified: list[str], baseline: Report | None = None, target: dict | None = None) -> str:
+def finish_report(
+    db,
+    task: Task,
+    template: str,
+    verified: list[str],
+    baseline: Report | None = None,
+    target: dict | None = None,
+    v2: dict | None = None,
+) -> str:
     samples = _valid_samples(db, task)
     overview = _sample_overview(db, task, len(samples))
     if not samples:
@@ -379,6 +387,8 @@ def finish_report(db, task: Task, template: str, verified: list[str], baseline: 
         "evidence": _evidence(samples, template),
         "query_set_version": _version(db, task),
     }
+    if v2:
+        summary["v2"] = v2
     if baseline and baseline.summary:
         summary["compare"] = _compare(baseline, summary, samples)
     report = Report(
