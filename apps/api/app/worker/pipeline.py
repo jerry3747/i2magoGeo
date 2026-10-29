@@ -319,9 +319,11 @@ async def step_queries(task_id: str, llm) -> None:
     else:
         system = load_query_prompt()
         user = (
-            f"请生成 {target} 条无品牌问题，落在购物推荐、场景方案、问题解决、品类认知四个维度。"
+            f"请生成 {target} 条无品牌问题，覆盖购物推荐、场景方案、问题解决、品类认知、产品使用五个维度。"
             "一条问题就是用户原样问 AI 的一句话，写成完整问句，不要再配搜索词。"
-            "除场景方案外，其余维度必须使用最具体的功能品类，不要升维成更宽的上位品类。\n"
+            "每个维度各给几条由你根据这个品类的特点决定，不要套固定比例，但每个维度至少 2 条。"
+            "购物推荐、品类认知、产品使用必须使用最具体的功能品类，不要升维成更宽的上位品类；"
+            "场景方案和问题解决不得出现品类词。\n"
             + str({key: payload.get(key) for key in ("input_text", "display_name", "category", "parent_category", "category_aliases", "banned", "evidence", "assumptions", "industry", "main_business", "strengths") if payload.get(key)})
         )
         raw = await llm(system, user)

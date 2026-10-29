@@ -106,9 +106,11 @@ def _is_commerce(cluster: str, text: str) -> bool:
     return any(term in blob for term in _COMMERCE_TERMS)
 
 
-DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知")
-# 每个维度的最低条数。提示词里也有同样约束，这里做兜底校验。
-DIMENSION_FLOOR = {"购物推荐": 8, "场景方案": 8, "问题解决": 5, "品类认知": 3}
+DIMENSIONS = ("购物推荐", "场景方案", "问题解决", "品类认知", "产品使用")
+
+# 这两维从「场景」或「痛点」出发，问题里不能出现品类词——
+# 出现了就退化成在问这个品类，测不出 AI 会不会主动想到它。
+NO_CATEGORY_DIMENSIONS = {"场景方案", "问题解决"}
 
 # 品牌检测的四个维度。品牌检测问的是「想找一家公司/一个牌子时会不会想到我们」，
 # 不是「这个产品买哪个参数」，所以维度不复用品类检测那套（购物推荐/场景方案/
@@ -159,7 +161,7 @@ def search_unit(question: str) -> str:
 
 
 def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[list[dict], list[str]]:
-    """解析四维度问题集，返回通过的问题与命中的禁用词。
+    """解析五维度问题集，返回通过的问题与命中的禁用词。
 
     每条形如 {question, dimension}。这里不复用旧的提问式校验：
     新格式的问题标签是「军训降温」这类短语，不满足「完整问句」的长度与问号要求；
@@ -197,21 +199,19 @@ def accept_questions(payload: dict, banned: list[str], target: int) -> tuple[lis
             leaked.append(hit)
             continue
         blob = question
-        if dimension == "场景方案":
-            # 场景方案只写「场景 + 功能 + 买什么」，一旦点了品类就变成在问湿巾，
-            # 既和购物推荐重复，也测不出 AI 会不会主动想到这个品类。
+        if dimension in NO_CATEGORY_DIMENSIONS:
+            # 场景方案写「场景 + 功能 + 买什么」，问题解决写「痛点 + 怎么解决 + 买什么」。
+            # 一旦点了品类就变成在问这个品类，既和购物推荐重复，也测不出
+            # AI 会不会主动想到它。
             if any(token in blob for token in category_tokens):
                 continue
             # 必须带购买意图，否则会被答成通识科普。
             if not any(cue in blob for cue in PURCHASE_CUES):
                 continue
         has_specific = any(name in blob for name in specific)
-        # 不升维：除场景方案外都要出现具体品类叫法；场景方案若点了上位品类也要限定。
-        if specific:
-            if dimension != "场景方案" and not has_specific:
-                continue
-            if dimension == "场景方案" and parent and parent in blob and not has_specific:
-                continue
+        # 除场景方案与问题解决外，都要出现具体品类叫法，不能只说上位品类。
+        if specific and dimension not in NO_CATEGORY_DIMENSIONS and not has_specific:
+            continue
         key = normalize_query(question)
         if key in seen:
             continue
