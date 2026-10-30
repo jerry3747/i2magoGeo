@@ -13,8 +13,8 @@
 
 联网检索（按次计费，与 token 分开）：
 - DeepSeek Search: 5 元 / 1000 次 = 0.005 元/次（官方价格页「网页搜索与抓取价格」）
-- 豆包联网内容插件: 4 元 / 1000 次 = 0.004 元/次，每月前 2 万次免费
-  https://www.volcengine.com/docs/82379/1338550
+- 豆包联网搜索 API（feedcoop search_api/web_search）: 0.02 元/次。
+  注意别按「联网内容插件 4 元/千次」算——那是另一个产品，价格差 5 倍。
 - 千问内置工具「联网搜索」: 4 元 / 1000 次，turbo 策略 3 元 / 1000 次 = 0.003 元/次
   https://platform.qianwenai.com/docs/developer-guides/getting-started/pricing
 - 元宝（TokenHub 内置检索）: 轻量版 7 元/千次、标准版 12 元/千次。
@@ -43,7 +43,7 @@ YUANBAO_SEARCH = 0.007 if _SEARCH_SOURCE in {"lite", "light", "轻量", "轻量�
 TABLE = [
     ("deepseek", "deepseek-flash", 0.002, 0.00004, 0.008, 0.005, "DeepSeek 官方价·高峰；搜索 5 元/千次"),
     ("internal", "deepseek-flash", 0.002, 0.00004, 0.008, 0.0, "内部推理走 DeepSeek，同价"),
-    ("doubao", "doubao-seed-2-1-lite-260915", 0.0008, 0.00016, 0.0027, 0.004, "方舟官方价；联网插件 4 元/千次"),
+    ("doubao", "doubao-seed-2-1-lite-260915", 0.0008, 0.00016, 0.0027, 0.02, "方舟官方价；豆包搜索 API 0.02 元/次"),
     ("qwen", "qwen-plus", 0.0008, 0.00016, 0.002, 0.003, "千问官方价；联网搜索 turbo 3 元/千次"),
     (
         "yuanbao",
