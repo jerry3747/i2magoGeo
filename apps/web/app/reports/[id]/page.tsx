@@ -441,6 +441,15 @@ export default function ReportPage() {
   }));
 
 
+  // 问题列表按维度分组，顺序按维度首次出现的先后，不另排序——和采样时的组织一致。
+  const questionGroups: Array<{ cluster: string; items: string[] }> = [];
+  report.queries.forEach((item) => {
+    const key = item.cluster || "未分类";
+    const found = questionGroups.find((group) => group.cluster === key);
+    if (found) found.items.push(item.text);
+    else questionGroups.push({ cluster: key, items: [item.text] });
+  });
+
   // 长尾桶通常是上百条引用，混进图里会把具体平台压成一条线，图上只看有名有姓的信源。
   const LONG_TAIL = new Set(["其他站点", "长尾站点"]);
   const sourceCharts = v2.platforms.map((row, index) => ({
@@ -567,6 +576,45 @@ export default function ReportPage() {
             </tr>
           </tbody>
         </table>
+
+        <H3>问题列表</H3>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: -4, marginBottom: 16 }}>
+          按维度分组，共 {report.queries.length} 条。每次采样都用这些问题原样提问，检索词由平台自己规划。
+        </p>
+        <div className="rpt-grid" style={{ gap: 24 }}>
+          {questionGroups.map((group) => (
+            <div key={group.cluster}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "baseline",
+                  paddingBottom: 7,
+                  borderBottom: "1px solid var(--line-2)",
+                }}
+              >
+                <span style={{ fontSize: 12.5, fontWeight: 550, color: "var(--ink)" }}>{group.cluster}</span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
+                  {group.items.length} 条
+                </span>
+              </div>
+              <ol
+                style={{
+                  margin: "10px 0 0",
+                  paddingLeft: 18,
+                  fontSize: 12.5,
+                  lineHeight: 1.95,
+                  color: "var(--ink-2)",
+                }}
+              >
+                {group.items.map((text, index) => (
+                  <li key={index}>{text}</li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </div>
+        {!questionGroups.length && <p className="muted">这次检测没有留下问题集。</p>}
       </Sect>
 
       {/* 02 */}
