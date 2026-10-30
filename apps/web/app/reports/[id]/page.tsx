@@ -1019,19 +1019,6 @@ export default function ReportPage() {
         </div>
       </Sect>
 
-      <div className="row" style={{ justifyContent: "center", gap: 12, marginTop: 8 }}>
-        <Link className="button ghost sm" href="/content">
-          内容规划
-        </Link>
-        {report.can_retest && (
-          <Link className="button ghost sm" href={`/reports/${report.id}/retest`}>
-            发起再测
-          </Link>
-        )}
-        <Link className="button ghost sm" href="/reports">
-          返回列表
-        </Link>
-      </div>
     </div>
   );
 }
