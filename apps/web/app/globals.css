@@ -330,8 +330,12 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  /* 导航栏宽度紧张时这里会被挤成两行，变成又高又窄的方块，所以禁止换行。 */
+  flex: 0 0 auto;
+  white-space: nowrap;
+  line-height: 1.2;
   margin-left: 10px;
-  padding: 5px 12px 5px 10px;
+  padding: 4px 11px 4px 9px;
   border: 1px solid var(--line);
   border-radius: var(--r-full);
   background: var(--surface);

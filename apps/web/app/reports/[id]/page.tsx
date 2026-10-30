@@ -692,6 +692,50 @@ export default function ReportPage() {
           </div>
         </div>
 
+      </Sect>
+
+      {/* 05 */}
+      <Sect no="05" title="信源分布" lead={`${v2.overview.domains} 个站点 · ${v2.overview.sources} 条引用`}>
+        <H3>Top 10 信源平台</H3>
+        <table>
+          <thead>
+            <tr>
+              <th>信源平台</th>
+              <th>类型</th>
+              <th className="num">总信源数</th>
+              <th className="num">{targetHead} 占比</th>
+              {v2.top_competitors.slice(0, 5).map((brand) => (
+                <th className="num" key={brand}>
+                  {brand.length > 6 ? `${brand.slice(0, 6)}…` : brand}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {v2.source_platforms.slice(0, 10).map((row) => (
+              <tr key={row.platform}>
+                <td style={{ color: "var(--ink)" }}>{row.platform}</td>
+                <td className="dim">{TYPE_TEXT[row.type] || row.type}</td>
+                <td className="num">{row.count}</td>
+                <td className="num" style={{ color: row.target_ratio > 0 ? "var(--brand)" : "var(--ink-4)" }}>
+                  {pct(row.target_ratio)}
+                </td>
+                {v2.top_competitors.slice(0, 5).map((brand) => {
+                  const hit = row.competitors.find((item) => item.brand === brand);
+                  return (
+                    <td className="num" key={brand} style={{ color: hit ? "var(--ink-2)" : "var(--ink-4)" }}>
+                      {hit ? pct(hit.ratio) : "—"}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+          占比 = 该平台的引用中，出现在「提及该品牌答案」里的比例。目标占比为 0，说明这个平台一次都没引用到与{name}相关的内容。
+        </p>
+
         <H3>各平台信源分布</H3>
         <p className="muted" style={{ fontSize: 11.5, marginTop: -4, marginBottom: 14 }}>
           每个平台引用最多的前十个信源站点，括号内为该信源占本平台引用的比例。
@@ -740,50 +784,6 @@ export default function ReportPage() {
             </div>
           ))}
         </div>
-      </Sect>
-
-      {/* 05 */}
-      <Sect no="05" title="信源分布" lead={`${v2.overview.domains} 个站点 · ${v2.overview.sources} 条引用`}>
-        <H3>Top 10 信源平台</H3>
-        <table>
-          <thead>
-            <tr>
-              <th>信源平台</th>
-              <th>类型</th>
-              <th className="num">总信源数</th>
-              <th className="num">{targetHead} 占比</th>
-              {v2.top_competitors.slice(0, 5).map((brand) => (
-                <th className="num" key={brand}>
-                  {brand.length > 6 ? `${brand.slice(0, 6)}…` : brand}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {v2.source_platforms.slice(0, 10).map((row) => (
-              <tr key={row.platform}>
-                <td style={{ color: "var(--ink)" }}>{row.platform}</td>
-                <td className="dim">{TYPE_TEXT[row.type] || row.type}</td>
-                <td className="num">{row.count}</td>
-                <td className="num" style={{ color: row.target_ratio > 0 ? "var(--brand)" : "var(--ink-4)" }}>
-                  {pct(row.target_ratio)}
-                </td>
-                {v2.top_competitors.slice(0, 5).map((brand) => {
-                  const hit = row.competitors.find((item) => item.brand === brand);
-                  return (
-                    <td className="num" key={brand} style={{ color: hit ? "var(--ink-2)" : "var(--ink-4)" }}>
-                      {hit ? pct(hit.ratio) : "—"}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
-          占比 = 该平台的引用中，出现在「提及该品牌答案」里的比例。目标占比为 0，说明这个平台一次都没引用到与{name}相关的内容。
-        </p>
-
         <H3>信源分析洞察</H3>
         <div className="rpt-note">
           <strong>优势信源　</strong>
