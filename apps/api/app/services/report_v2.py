@@ -152,22 +152,63 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
     # 页面按可见度从高到低读，指标本身不受顺序影响。
     platforms = sorted(platform_rows, key=lambda item: -item["visibility"])
 
-    # 维度
+    # 维度：和平台一样要能看全六项核心指标，报告 05 的多维分析直接用它。
     clusters: dict[str, dict] = {}
     for sample in samples:
         name = sample.get("cluster") or "未分类"
-        bucket = clusters.setdefault(name, {"name": name, "answers": 0, "mentioned": 0, "top3": 0})
+        bucket = clusters.setdefault(
+            name,
+            {
+                "name": name,
+                "answers": 0,
+                "mentioned": 0,
+                "ranked": 0,
+                "top1": 0,
+                "top3": 0,
+                "top5": 0,
+                "ranks": [],
+                "cites": 0,
+                "target_cites": 0,
+                "leaders": {},
+            },
+        )
         bucket["answers"] += 1
+        cited = len(sample.get("citations") or [])
+        bucket["cites"] += cited
         if _mentioned(sample):
             bucket["mentioned"] += 1
-        if (_target_rank(sample) or 99) <= 3:
-            bucket["top3"] += 1
+            bucket["target_cites"] += cited
+        rank = _target_rank(sample)
+        if rank is not None:
+            bucket["ranked"] += 1
+            bucket["ranks"].append(rank)
+            if rank == 1:
+                bucket["top1"] += 1
+            if rank <= 3:
+                bucket["top3"] += 1
+            if rank <= 5:
+                bucket["top5"] += 1
+        # 该维度里谁在占位：只算非目标的品牌。
+        for item in sample.get("mentions") or []:
+            brand = (item.get("brand_name") or "").strip()
+            if brand and not item.get("is_target"):
+                bucket["leaders"][brand] = bucket["leaders"].get(brand, 0) + 1
+
     dimensions = [
         {
             "name": row["name"],
             "answers": row["answers"],
             "visibility": _pct(row["mentioned"], row["answers"]),
+            "recommend": _pct(row["ranked"], row["answers"]),
+            "source_share": _pct(row["target_cites"], row["cites"]),
+            "top1": _pct(row["top1"], row["answers"]),
             "top3": _pct(row["top3"], row["answers"]),
+            "top5": _pct(row["top5"], row["answers"]),
+            "avg_rank": round(sum(row["ranks"]) / len(row["ranks"]), 1) if row["ranks"] else None,
+            "leaders": [
+                brand
+                for brand, _count in sorted(row["leaders"].items(), key=lambda kv: -kv[1])[:2]
+            ],
         }
         for row in clusters.values()
     ]

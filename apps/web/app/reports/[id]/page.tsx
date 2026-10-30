@@ -98,7 +98,18 @@ type V2 = {
     integrity: number;
   };
   platforms: V2Platform[];
-  dimensions: Array<{ name: string; answers: number; visibility: number; top3: number }>;
+  dimensions: Array<{
+    name: string;
+    answers: number;
+    visibility: number;
+    recommend: number;
+    source_share: number;
+    top1: number;
+    top3: number;
+    top5: number;
+    avg_rank: number | null;
+    leaders: string[];
+  }>;
   competitors: V2Competitor[];
   competitor_total: number;
   sources: Array<{ domain: string; platform: string; type: string; count: number; target_ratio: number }>;
@@ -809,7 +820,69 @@ export default function ReportPage() {
       </Sect>
 
       {/* 05 */}
-      <Sect no="05" title="信源分布" lead={`${v2.overview.domains} 个站点 · ${v2.overview.sources} 条引用`}>
+      <Sect no="05" title="多维分析" lead={`${v2.dimensions.length} 个维度`}>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: -4, marginBottom: 16 }}>
+          按问题维度拆开看：同一套核心指标在不同维度上的落差，就是内容供给的缺口所在。
+          {kind === "品牌" ? "品牌检测看区域榜单、行业实力、业务匹配三个维度。" : "品类检测看购物推荐、场景方案、问题解决、品类认知、产品使用五个维度。"}
+        </p>
+
+        <H3>各维度核心指标</H3>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "20%" }}>维度</th>
+              <th className="num">答案数</th>
+              <th className="num">可见度</th>
+              <th className="num">推荐度</th>
+              <th className="num">信源占比</th>
+              <th className="num">Top1</th>
+              <th className="num">Top3</th>
+              <th className="num">Top5</th>
+            </tr>
+          </thead>
+          <tbody>
+            {v2.dimensions.map((row) => (
+              <tr key={row.name}>
+                <td style={{ color: "var(--ink)", fontWeight: 550 }}>{row.name}</td>
+                <td className="num">{row.answers}</td>
+                <td className="num" style={{ color: row.visibility > 0 ? "var(--ink)" : "var(--warn)" }}>
+                  {pct(row.visibility)}
+                </td>
+                <td className="num">{pct(row.recommend)}</td>
+                <td className="num">{pct(row.source_share)}</td>
+                <td className="num">{pct(row.top1)}</td>
+                <td className="num">{pct(row.top3)}</td>
+                <td className="num">{pct(row.top5)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+          可见度 0 的维度标红：这一维度里 AI 一次都没提到目标，属于纯缺口。
+        </p>
+
+        <H3>维度洞察</H3>
+        <div style={{ display: "grid", gap: 10 }}>
+          {v2.dimensions.map((row) => (
+            <div key={row.name} style={{ borderLeft: "2px solid var(--line-3)", paddingLeft: 12 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 550, color: "var(--ink)" }}>{row.name}</span>
+              <span style={{ fontSize: 12.5, color: "var(--ink-2)", marginLeft: 10, lineHeight: 1.8 }}>
+                共 {row.answers} 条答案，可见度 {pct(row.visibility)}、推荐度 {pct(row.recommend)}、Top3 {pct(row.top3)}
+                {row.avg_rank ? `（平均位次 ${row.avg_rank}）` : ""}。
+                {row.visibility >= 60
+                  ? "这一维度已经能稳定被提及，重点是守住位次。"
+                  : row.visibility > 0
+                    ? `离基准 60% 还差 ${Math.max(0, 60 - row.visibility).toFixed(1)} 个百分点，属于可争取的缺口。`
+                    : "AI 在这个维度完全没提到目标，属于要先补内容供给的硬缺口。"}
+                {!!row.leaders?.length && ` 目前占位的是 ${row.leaders.join("、")}。`}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Sect>
+
+      {/* 06 */}
+      <Sect no="06" title="信源分布" lead={`${v2.overview.domains} 个站点 · ${v2.overview.sources} 条引用`}>
         <H3>Top 10 信源平台</H3>
         <table>
           <thead>
@@ -895,7 +968,7 @@ export default function ReportPage() {
       </Sect>
 
       {/* 06 */}
-      <Sect no="06" title="策略建议" lead={v2.labelled ? "由模型基于数据生成" : "规则兜底，仅供参考"}>
+      <Sect no="07" title="策略建议" lead={v2.labelled ? "由模型基于数据生成" : "规则兜底，仅供参考"}>
         <H3>核心问题诊断</H3>
         <div className="rpt-grid">
           <div className="rpt-note" style={{ margin: 0 }}>
