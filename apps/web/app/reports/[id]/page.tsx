@@ -479,6 +479,12 @@ export default function ReportPage() {
 
   return (
     <div className="rpt">
+      <div className="row no-print" style={{ justifyContent: "flex-end", marginBottom: 4 }}>
+        <button className="ghost sm" onClick={() => window.print()}>
+          下载 PDF
+        </button>
+      </div>
+
       <div className="rpt-head">
         <h1 className="rpt-title">{name}-GEO 引擎诊断报告</h1>
         <p className="rpt-sub">基于多平台 AI 搜索引擎的{kind}表现分析</p>
