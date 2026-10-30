@@ -4,6 +4,8 @@ import asyncio
 import logging
 import sys
 
+from app.db import engine
+from app.migrations import ensure_schema
 from app.queue import QUEUE_KEY, redis_client
 from app.worker.pipeline import expire_confirmations, run_draft, run_task
 
@@ -33,6 +35,8 @@ async def loop() -> None:
 
 
 def main() -> None:
+    # worker 也可能先于 API 启动，自己把表结构补齐，别依赖别人。
+    ensure_schema(engine)
     asyncio.run(loop())
 
 

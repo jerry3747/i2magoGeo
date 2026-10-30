@@ -30,6 +30,7 @@ def account(request: Request):
         )
         return {
             "email": user.email,
+            "is_admin": bool(getattr(user, "is_admin", False)),
             "email_verified": user.email_verified_at is not None,
             "quota_remaining": remaining(db, user.id),
             "open_tasks": open_tasks(db, user.id),

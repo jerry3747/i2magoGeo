@@ -23,6 +23,7 @@ import logging
 import httpx
 
 from app.config import get_settings
+from app.services.usage import parse_openai_usage
 from app.worker.http_retry import (
     FatalProviderError,
     normalize_result,
@@ -138,11 +139,28 @@ def _queries_of(call: dict) -> list[str]:
     return []
 
 
+def _usage_of(payload: dict, model: str = "") -> dict:
+    """各平台对话响应的用量，逻辑与内部记账共用一份。"""
+    return parse_openai_usage(payload, model)
+
+
+def _sum_chat(calls: list[dict], model: str) -> dict:
+    chats = [item for item in calls if item.get("kind") == "chat"]
+    return {
+        "model": model,
+        "calls": len(chats),
+        "prompt_tokens": sum(int(item.get("prompt_tokens") or 0) for item in chats),
+        "completion_tokens": sum(int(item.get("completion_tokens") or 0) for item in chats),
+        "cached_tokens": sum(int(item.get("cached_tokens") or 0) for item in chats),
+        "reasoning_tokens": sum(int(item.get("reasoning_tokens") or 0) for item in chats),
+    }
+
+
 def _message_of(payload: dict) -> dict:
     return ((payload.get("choices") or [{}])[0].get("message")) or {}
 
 
-async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> dict:
+async def _tool_loop(chat, search, question: str, step_delay: float = 0.0, model: str = "") -> dict:
     """把问题交给模型，由它自己规划检索词与轮次。
 
     chat(messages, tools) 由各平台实现；search(query) 是该平台自己的搜索接口。
@@ -154,6 +172,7 @@ async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> di
     ]
     queries: list[str] = []
     results: list[dict] = []
+    calls_log: list[dict] = []
     rounds = 0
     payload: dict = {}
 
@@ -162,17 +181,11 @@ async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> di
         if step and step_delay:
             await asyncio.sleep(step_delay)
         payload = await chat(messages, [SEARCH_TOOL])
+        calls_log.append({"kind": "chat", "round": step + 1, **_usage_of(payload, model)})
         message = _message_of(payload)
         calls = message.get("tool_calls") or []
         if not calls:
-            return {
-                "text": str(message.get("content") or "").strip(),
-                "citations": _citations(results),
-                "queries": queries,
-                "rounds": rounds,
-                "searches": len(queries),
-                "raw": payload,
-            }
+            return _loop_result(message, results, queries, rounds, payload, calls_log, model)
         rounds += 1
         # 模型这一轮的 tool_calls 要原样带回去，否则下一轮对不上。
         messages.append(
@@ -191,6 +204,9 @@ async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> di
                 except Exception as exc:  # 单个查询失败不影响整条样本
                     logger.warning("检索失败 %s：%s", query[:30], exc)
                     hits = []
+                calls_log.append(
+                    {"kind": "search", "round": rounds, "query": query[:80], "results": len(hits), "ok": bool(hits)}
+                )
                 results.extend(hits)
                 messages.append(
                     {
@@ -203,12 +219,26 @@ async def _tool_loop(chat, search, question: str, step_delay: float = 0.0) -> di
 
     # 步数用完还没成文：禁掉工具，逼它把已有资料写成答案。
     payload = await chat(messages, [])
+    calls_log.append({"kind": "chat", "round": "final", **_usage_of(payload, model)})
+    return _loop_result(_message_of(payload), results, queries, rounds, payload, calls_log, model)
+
+
+def _loop_result(message, results, queries, rounds, payload, calls_log, model) -> dict:
+    search_calls = sum(1 for item in calls_log if item.get("kind") == "search")
+    search_ok = sum(1 for item in calls_log if item.get("kind") == "search" and item.get("ok"))
     return {
-        "text": str(_message_of(payload).get("content") or "").strip(),
+        "text": str(message.get("content") or "").strip(),
         "citations": _citations(results),
         "queries": queries,
         "rounds": rounds,
         "searches": len(queries),
+        "usage": {
+            "version": 1,
+            "model": model,
+            "chat": _sum_chat(calls_log, model),
+            "search": {"calls": search_calls, "ok": search_ok},
+            "calls": calls_log,
+        },
         "raw": payload,
     }
 
@@ -257,7 +287,9 @@ class DeepSeekProvider:
         return response.json()
 
     async def run(self, question: str) -> dict:
-        return await _tool_loop(self._chat, self.search, question)
+        return await _tool_loop(
+            self._chat, self.search, question, model=get_settings().deepseek_model
+        )
 
 
 class KimiProvider:
@@ -308,7 +340,9 @@ class KimiProvider:
 
     async def run(self, question: str) -> dict:
         # Kimi 对话接口限流紧，轮次之间拉开 2 秒。
-        return await _tool_loop(self._chat, self.search, question, step_delay=2.0)
+        return await _tool_loop(
+            self._chat, self.search, question, step_delay=2.0, model=get_settings().kimi_model
+        )
 
 
 class DoubaoProvider:
@@ -394,7 +428,7 @@ class DoubaoProvider:
         return response.json()
 
     async def run(self, question: str) -> dict:
-        return await _tool_loop(self._chat, self.search, question)
+        return await _tool_loop(self._chat, self.search, question, model=get_settings().ark_model)
 
 
 class YuanbaoProvider:
@@ -465,12 +499,23 @@ class YuanbaoProvider:
         # 检索由模型自主触发。没检索也是用户在这个平台会真实看到的回答，答案保留。
         if not sources:
             logger.warning("元宝未触发检索（答案仍保留）：%s", question[:24])
+        chat = _usage_of(payload, settings.hunyuan_model)
+        chat["calls"] = 1
+        search_calls = 1 if sources else 0
         return {
             "text": str(message.get("content") or ""),
             "citations": _citations(sources),
             "queries": queries,
             "rounds": 1 if sources else 0,
-            "searches": len(queries) or (1 if sources else 0),
+            "searches": len(queries) or search_calls,
+            "usage": {
+                "version": 1,
+                "model": settings.hunyuan_model,
+                "chat": chat,
+                "search": {"calls": search_calls, "ok": search_calls},
+                "calls": [{"kind": "chat", "round": 1, **chat}]
+                + ([{"kind": "search", "round": 1, "results": len(sources), "ok": True}] if search_calls else []),
+            },
             "raw": payload,
         }
 
@@ -543,12 +588,33 @@ class QwenProvider:
             if isinstance(values, list):
                 queries = [str(value).strip() for value in values if str(value).strip()]
                 break
+        # DashScope 原生协议的用量在 output.usage，字段名是 input/output_tokens。
+        raw_usage = output.get("usage") or payload.get("usage") or {}
+        prompt_tokens = int(raw_usage.get("input_tokens") or raw_usage.get("prompt_tokens") or 0)
+        completion_tokens = int(raw_usage.get("output_tokens") or raw_usage.get("completion_tokens") or 0)
+        search_calls = 1 if sources else 0
+        chat = {
+            "model": settings.qwen_model,
+            "calls": 1,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "cached_tokens": int(raw_usage.get("cached_tokens") or 0),
+            "reasoning_tokens": 0,
+        }
         return {
             "text": text,
             "citations": _citations(sources),
             "queries": queries,
             "rounds": 1 if sources else 0,
-            "searches": len(queries) or (1 if sources else 0),
+            "searches": len(queries) or search_calls,
+            "usage": {
+                "version": 1,
+                "model": settings.qwen_model,
+                "chat": chat,
+                "search": {"calls": search_calls, "ok": search_calls},
+                "calls": [{"kind": "chat", "round": 1, **chat}]
+                + ([{"kind": "search", "round": 1, "results": len(sources), "ok": True}] if search_calls else []),
+            },
             "raw": payload,
         }
 

@@ -13,6 +13,7 @@ from app.db import SessionLocal
 from app.models import Cognition, Mention, Query, QuerySet, Report, Sample, Subject, Task, utcnow
 from app.quota import settle
 from app.services.classify import classify_input, decide_intent
+from app.services import usage
 from app.services.extract import category_hit_in, consolidate_brand_names, extract_mentions_batch
 from app.services.parse_answer import is_refusal
 from app.services.queries import (
@@ -60,6 +61,8 @@ class StepFailed(Exception):
 async def run_task(task_id: str, providers=None, llm=None) -> None:
     llm = llm or deepseek_json
     providers = providers or default_providers()
+    # 让内部模型（认知/出题/抽取/洞察）的消耗也能记到这个任务上。
+    usage.bind_task(task_id)
     for _ in range(8):
         db = SessionLocal()
         try:
@@ -99,6 +102,7 @@ async def run_task(task_id: str, providers=None, llm=None) -> None:
 
 
 async def run_draft(report_id: str) -> None:
+    usage.bind_role("draft")
     db = SessionLocal()
     try:
         report = db.get(Report, report_id)
@@ -134,6 +138,7 @@ def expire_confirmations() -> None:
 
 
 async def step_intent(task_id: str, llm) -> None:
+    usage.bind_role("intent")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -161,6 +166,7 @@ async def step_intent(task_id: str, llm) -> None:
 
 
 async def step_cognition(task_id: str, llm, providers) -> None:
+    usage.bind_role("cognition")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -269,6 +275,7 @@ async def _public_snippets(text: str, providers) -> list[dict]:
 
 
 async def step_queries(task_id: str, llm) -> None:
+    usage.bind_role("queries")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -507,12 +514,42 @@ def _save_sample(
         row.search_rounds = int(rounds or 0)
         row.provider_request_id = str((answer or {}).get("request_id") or "")[:128]
         row.error_code = error_code or ""
+
+        # 用量与成本：samples 存聚合快照，usage_events 存逐次明细。
+        usage = (answer or {}).get("usage") or {}
+        chat = usage.get("chat") or {}
+        row.usage = usage if usage else {}
+        row.prompt_tokens = int(chat.get("prompt_tokens") or 0)
+        row.completion_tokens = int(chat.get("completion_tokens") or 0)
+        row.cached_tokens = int(chat.get("cached_tokens") or 0)
+        row.chat_calls = int(chat.get("calls") or 0)
+        row.search_calls = int((usage.get("search") or {}).get("calls") or 0)
+        if usage:
+            from app.services.pricing import price_sample
+
+            amount, currency, method = price_sample(db, provider, usage)
+            row.cost_amount = amount
+            row.cost_currency = currency
+            row.cost_method = method
+        db.flush()
+        if usage:
+            from app.services.usage import record
+
+            record(
+                db,
+                provider=provider,
+                usage=usage,
+                role="sample",
+                task_id=task_id,
+                sample_id=row.id,
+            )
         db.commit()
     finally:
         db.close()
 
 
 async def step_stats(task_id: str, llm) -> None:
+    usage.bind_role("stats")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -582,6 +619,7 @@ async def step_stats(task_id: str, llm) -> None:
 
 
 async def step_report(task_id: str) -> None:
+    usage.bind_role("report")
     db = SessionLocal()
     try:
         task = db.get(Task, task_id)
@@ -659,6 +697,11 @@ def _fail(task_id: str, step: str, code: str) -> None:
         meta["error_detail"] = code
         task.meta = meta
         task.finished_at = utcnow()
+        # 失败任务的 token 也已经烧掉了，成本必须留下痕迹。
+        try:
+            usage.flush_task_cost(db, task)
+        except Exception:
+            logger.warning("失败任务成本汇总失败 task=%s", task_id, exc_info=True)
         settle(db, task.user_id, task.id, "refund")
         db.commit()
     finally:

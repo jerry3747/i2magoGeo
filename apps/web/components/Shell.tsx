@@ -4,13 +4,16 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 
-type Account = { email: string; quota_remaining: number };
+type Account = { email: string; quota_remaining: number; is_admin?: boolean };
 
 const LINKS = [
   { href: "/reports", label: "历史报告" },
   { href: "/content", label: "内容规划" },
   { href: "/account", label: "账号" },
 ];
+
+// 运营后台只对管理员显示。真正的权限在后端 read_admin，这里只是不给人看入口。
+const ADMIN_LINK = { href: "/admin", label: "运营后台" };
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -95,7 +98,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <nav className="nav">
           {account ? (
             <>
-              {LINKS.map((link) => (
+              {(account?.is_admin ? [...LINKS, ADMIN_LINK] : LINKS).map((link) => (
                 <Link
                   key={link.href}
                   href={link.href}
@@ -123,7 +126,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
       </header>
-      <main className={pathname.startsWith("/detect") ? "page page-wide" : "page"}>
+      <main
+        className={
+          pathname.startsWith("/detect") || pathname.startsWith("/admin") ? "page page-wide" : "page"
+        }
+      >
         {children}
       </main>
     </div>

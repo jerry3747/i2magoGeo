@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.db import engine
 from app.errors import ApiError
-from app.models import Base
+from app.migrations import ensure_schema
 from app.routes.account import router as account_router
 from app.routes.auth import router as auth_router
 from app.routes.detections import router as detection_router
@@ -18,7 +18,8 @@ from app.routes.reports import router as report_router
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(engine)
+    # 建表 + 补列 + 索引 + 授予管理员，幂等。
+    ensure_schema(engine)
     yield
 
 

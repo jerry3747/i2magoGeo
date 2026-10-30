@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://i2mago@127.0.0.1:5433/i2magogeo"
     redis_url: str = "redis://127.0.0.1:6379/0"
     session_secret: str = "dev-only-change-me"
+    # 管理员邮箱，逗号分隔。启动时把这些账号的 is_admin 置为 true。
+    admin_emails: str = ""
+
     app_env: str = "development"
     app_origin: str = "http://localhost:3000"
     daily_detection_quota: int = 3

@@ -4,12 +4,15 @@
 """
 
 import json
+import logging
 import re
 
 import httpx
 
 from app.config import get_settings
 from app.worker.http_retry import FatalProviderError, raise_for_status
+
+logger = logging.getLogger("i2mago.llm")
 
 
 def load_query_prompt() -> str:
@@ -45,6 +48,40 @@ def _parse_json(content: str) -> dict:
     return json.loads(fenced.group(0))
 
 
+def _record_usage(payload: dict, model: str) -> None:
+    """内部推理也要记账。
+
+    一条任务里认知、出题、抽取、洞察至少 5 次调用，抽取一次还能吞上百条答案，
+    不记这部分成本会少算一半以上。记账失败绝不能影响主流程。
+    """
+    try:
+        from app.db import SessionLocal
+        from app.services import usage as usage_service
+
+        if not usage_service.collector.get():
+            return
+        task_id = usage_service.current_task.get()
+        if not task_id:
+            return
+        parsed = usage_service.parse_openai_usage(payload, model)
+        if not (parsed["prompt_tokens"] or parsed["completion_tokens"]):
+            return
+        db = SessionLocal()
+        try:
+            usage_service.record(
+                db,
+                provider="internal",
+                usage=usage_service.single_chat_usage(model, parsed),
+                role=usage_service.current_role.get(),
+                task_id=task_id,
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:  # 记账永远不能打断业务
+        logger.warning("内部模型用量记账失败", exc_info=True)
+
+
 async def deepseek_json(system: str, user: str) -> dict:
     settings = get_settings()
     if not settings.deepseek_api_key:
@@ -64,6 +101,7 @@ async def deepseek_json(system: str, user: str) -> dict:
         )
     raise_for_status(response)
     payload = response.json()
+    _record_usage(payload, settings.deepseek_model)
     content = ((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     try:
         return _parse_json(content)

@@ -1,5 +1,8 @@
 """按模板写报告。指标的分子分母与报告规格一致。"""
 
+import logging
+
+logger = logging.getLogger("i2mago.reporting")
 from app.config import get_settings
 from app.models import Mention, Query, QuerySet, Report, Sample, Task, utcnow
 from app.quota import settle
@@ -373,6 +376,13 @@ def finish_report(
         task.status = "failed"
         task.error_code = "running_sampling"
         task.finished_at = utcnow()
+        # 没有有效样本也要结算成本：采样失败同样烧了 token。
+        try:
+            from app.services.usage import flush_task_cost
+
+            flush_task_cost(db, task)
+        except Exception:
+            logger.warning("成本汇总失败 task=%s", task.id, exc_info=True)
         return "failed"
     metrics = brand_metrics(samples) if template == "brand" else category_metrics(samples)
     slices = _slices(samples, template)
@@ -387,6 +397,13 @@ def finish_report(
         "evidence": _evidence(samples, template),
         "query_set_version": _version(db, task),
     }
+    # 成本：以 usage_events 为准汇总，写成任务快照并进报告摘要。
+    try:
+        from app.services.usage import flush_task_cost
+
+        summary["cost"] = flush_task_cost(db, task)
+    except Exception:
+        logger.warning("成本汇总失败 task=%s", task.id, exc_info=True)
     if v2:
         summary["v2"] = v2
     if baseline and baseline.summary:

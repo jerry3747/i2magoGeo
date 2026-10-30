@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -24,6 +24,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="active")
+    # 管理员标识。server_default 必写：注册路径不传该字段，靠库默认值兜底。
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -108,6 +110,11 @@ class Task(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     meta: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # 成本快照：由 usage_events 汇总而来，列表页直接读，不 join 明细。
+    cost_amount: Mapped[float] = mapped_column(Numeric(12, 6), default=0, server_default="0")
+    cost_currency: Mapped[str] = mapped_column(String(8), default="CNY", server_default="CNY")
+    # measured 按价目算出 / unpriced 有 token 没单价 / unknown 历史数据无采集
+    cost_method: Mapped[str] = mapped_column(String(16), default="unknown", server_default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -169,6 +176,16 @@ class Sample(Base):
     citations: Mapped[list] = mapped_column(JSONB, default=list)
     provider_request_id: Mapped[str] = mapped_column(String(128), default="")
     error_code: Mapped[str] = mapped_column(String(64), default="")
+    # 用量明细：一次样本最多 5 次 chat + N 次 search，逐次记下来才好定位「贵在第几轮」。
+    usage: Mapped[dict] = mapped_column(JSONB, default=dict)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chat_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    search_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cost_amount: Mapped[float] = mapped_column(Numeric(12, 6), default=0, server_default="0")
+    cost_currency: Mapped[str] = mapped_column(String(8), default="CNY", server_default="CNY")
+    cost_method: Mapped[str] = mapped_column(String(16), default="unknown", server_default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -210,3 +227,69 @@ class Draft(Base):
     evidence: Mapped[list] = mapped_column(JSONB, default=list)
     status: Mapped[str] = mapped_column(String(16), default="draft")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UsageEvent(Base):
+    """每一次模型或搜索调用的用量与金额，是成本口径的唯一真相源。
+
+    samples 上的 token 列是它的汇总快照，对不上时以本表为准。
+    role 区分这条消耗发生在哪一步（采样、认知、出题、抽取、成报），
+    这样后台才能回答「钱花在哪个环节」。
+    """
+
+    __tablename__ = "usage_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    sample_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), index=True)
+    model: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="chat")  # chat | search
+    role: Mapped[str] = mapped_column(String(32), default="internal")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    requests: Mapped[int] = mapped_column(Integer, default=1)
+    amount: Mapped[float] = mapped_column(Numeric(12, 6), default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="CNY")
+    method: Mapped[str] = mapped_column(String(16), default="measured")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PriceRule(Base):
+    """单价表。带 effective_from 才能解释历史金额；空表时用代码里的默认价兜底。"""
+
+    __tablename__ = "price_rules"
+    __table_args__ = (
+        UniqueConstraint("provider", "model", "kind", "effective_from", name="uq_price_rule"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(16), index=True)
+    model: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(24))  # chat_input | chat_input_cached | chat_output | search_call
+    unit_price: Mapped[float] = mapped_column(Numeric(14, 8), default=0)
+    unit: Mapped[str] = mapped_column(String(24), default="per_1k_tokens")
+    currency: Mapped[str] = mapped_column(String(8), default="CNY")
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    note: Mapped[str] = mapped_column(String(200), default="")
+
+
+class ProviderLedger(Base):
+    """平台资金流水：充值、余额快照、手工校正。
+
+    三种记录放一张表，后台页面就是一条时间线；当前余额由「最近快照 + 之后的
+    充值 − 之后的消耗」倒推。
+    """
+
+    __tablename__ = "provider_ledger"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(16), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # topup | snapshot | adjust
+    amount: Mapped[float] = mapped_column(Numeric(14, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="CNY")
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

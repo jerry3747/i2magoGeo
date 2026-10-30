@@ -13,6 +13,18 @@ COOKIE = "i2mago_session"
 SESSION_DAYS = 14
 
 
+def read_admin(request: Request, db: Session) -> User:
+    """管理员校验。复用 read_user，再确认 is_admin。
+
+    返回 403 而不是 404：后台入口本身不是秘密（/api/account 已暴露 is_admin），
+    这里防的是越权访问，不是防探测。
+    """
+    user = read_user(request, db)
+    if not getattr(user, "is_admin", False):
+        raise ApiError(403, "forbidden", "需要管理员权限")
+    return user
+
+
 def session_expiry():
     return utcnow() + timedelta(days=SESSION_DAYS)
 
