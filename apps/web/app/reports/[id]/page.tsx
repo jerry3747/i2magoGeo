@@ -298,6 +298,61 @@ function HBars({ data, suffix = "" }: { data: Array<{ label: string; value: numb
   );
 }
 
+/** 单个平台的信源柱状图：横轴是这个平台引用最多的信源，柱高是引用条数。 */
+function SourceBars({ items, tone = "#2fbe6a" }: { items: Array<{ label: string; count: number }>; tone?: string }) {
+  const width = 360;
+  const height = 210;
+  const pad = { left: 8, right: 8, top: 24, bottom: 56 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const max = Math.max(1, ...items.map((item) => item.count));
+  const step = innerW / Math.max(1, items.length);
+  const barW = Math.min(26, step * 0.56);
+
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} role="img" aria-label="信源分布">
+      <line
+        x1={pad.left}
+        y1={pad.top + innerH}
+        x2={width - pad.right}
+        y2={pad.top + innerH}
+        stroke="rgba(180,255,210,0.22)"
+        strokeWidth="1"
+      />
+      {items.map((item, index) => {
+        const barH = (item.count / max) * innerH;
+        const x = pad.left + index * step + (step - barW) / 2;
+        const y = pad.top + innerH - barH;
+        return (
+          <g key={item.label}>
+            <rect x={x} y={y} width={barW} height={Math.max(barH, 2)} rx="2" fill={tone} opacity={0.9} />
+            <text
+              x={x + barW / 2}
+              y={y - 5}
+              textAnchor="middle"
+              fontSize="9"
+              fill="rgba(234,245,238,0.85)"
+              fontFamily="var(--font-mono)"
+            >
+              {item.count}
+            </text>
+            <text
+              x={x + barW / 2}
+              y={pad.top + innerH + 12}
+              textAnchor="end"
+              fontSize="9"
+              fill="rgba(168,196,182,0.9)"
+              transform={`rotate(-34 ${x + barW / 2} ${pad.top + innerH + 12})`}
+            >
+              {item.label.length > 6 ? `${item.label.slice(0, 6)}…` : item.label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 export default function ReportPage() {
   const params = useParams<{ id: string }>();
   const [report, setReport] = useState<Report | null>(null);
@@ -385,6 +440,17 @@ export default function ReportPage() {
     value: row.answers,
   }));
 
+
+  // 长尾桶通常是上百条引用，混进图里会把具体平台压成一条线，图上只看有名有姓的信源。
+  const LONG_TAIL = new Set(["其他站点", "长尾站点"]);
+  const sourceCharts = v2.platforms.map((row, index) => ({
+    name: PLATFORM[row.name] || row.name,
+    tone: ["#2fbe6a", "#5ee08f", "#b6f36a", "#1f7f4c", "#7fd6a4"][index % 5],
+    items: (row.source_top || [])
+      .filter((item) => !LONG_TAIL.has(item.platform))
+      .slice(0, 8)
+      .map((item) => ({ label: item.platform, count: item.count })),
+  }));
 
   const bestPlatform = v2.platforms[0];
   const worstPlatform = v2.platforms[v2.platforms.length - 1];
@@ -738,52 +804,37 @@ export default function ReportPage() {
 
         <H3>各平台信源分布</H3>
         <p className="muted" style={{ fontSize: 11.5, marginTop: -4, marginBottom: 14 }}>
-          每个平台引用最多的前十个信源站点，括号内为该信源占本平台引用的比例。
+          每个 AI 平台单独一张：横轴是它引用最多的信源平台（不含长尾站点），柱高是引用条数。
         </p>
         <div className="rpt-grid">
-          {v2.platforms.map((row) => (
-            <div key={row.name}>
+          {sourceCharts.map((chart) => (
+            <div key={chart.name}>
               <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "baseline",
-                  paddingBottom: 8,
+                  paddingBottom: 6,
                   borderBottom: "1px solid var(--line-2)",
-                  marginBottom: 8,
+                  marginBottom: 6,
                 }}
               >
-                <span style={{ fontSize: 12.5, color: "var(--ink)", fontWeight: 550 }}>
-                  {PLATFORM[row.name] || row.name}
-                </span>
+                <span style={{ fontSize: 12.5, color: "var(--ink)", fontWeight: 550 }}>{chart.name}</span>
                 <span className="mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
-                  {row.sources} 个站点 / {row.cites ?? 0} 条引用
+                  {chart.items.reduce((sum, item) => sum + item.count, 0)} 条引用
                 </span>
               </div>
-              <div style={{ display: "grid", gap: 6 }}>
-                {(row.source_top || []).map((item, index) => (
-                  <div
-                    key={item.platform}
-                    style={{ display: "grid", gridTemplateColumns: "16px 1fr auto", gap: 8, fontSize: 12 }}
-                  >
-                    <span className="mono" style={{ color: "var(--ink-4)", fontSize: 10.5 }}>
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
-                    <span style={{ color: "var(--ink-2)" }}>{item.platform}</span>
-                    <span className="mono" style={{ color: "var(--ink-3)", fontSize: 11 }}>
-                      {item.count} · {pct(item.ratio)}
-                    </span>
-                  </div>
-                ))}
-                {!(row.source_top || []).length && (
-                  <span className="dim" style={{ fontSize: 12 }}>
-                    这个平台没有可用的引用数据。
-                  </span>
-                )}
-              </div>
+              {chart.items.length ? (
+                <SourceBars items={chart.items} tone={chart.tone} />
+              ) : (
+                <span className="dim" style={{ fontSize: 12 }}>
+                  这个平台没有可用的引用数据。
+                </span>
+              )}
             </div>
           ))}
         </div>
+
         <H3>信源分析洞察</H3>
         <div className="rpt-note">
           <strong>优势信源　</strong>
