@@ -126,11 +126,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
       </header>
-      <main
-        className={
-          pathname.startsWith("/detect") || pathname.startsWith("/admin") ? "page page-wide" : "page"
-        }
-      >
+      {/* page-wide 是给检测页做全屏用的（宽度 100%、无内边距），后台沿用普通容器。 */}
+      <main className={pathname.startsWith("/detect") ? "page page-wide" : "page"}>
         {children}
       </main>
     </div>

@@ -1,5 +1,6 @@
 """HTTP 入口。变更请求校验来源。"""
 
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,7 +10,9 @@ from app.config import get_settings
 from app.db import engine
 from app.errors import ApiError
 from app.migrations import ensure_schema
+from app.services import apm
 from app.routes.account import router as account_router
+from app.routes.admin import router as admin_router
 from app.routes.auth import router as auth_router
 from app.routes.detections import router as detection_router
 from app.routes.drafts import router as draft_router
@@ -32,6 +35,18 @@ async def handle_api_error(_request: Request, exc: ApiError):
 
 
 @app.middleware("http")
+async def measure_latency(request: Request, call_next):
+    """记录 /api 的响应耗时，供后台的延迟面板用。轮询接口不计入。"""
+    if not request.url.path.startswith("/api"):
+        return await call_next(request)
+    started = time.perf_counter()
+    response = await call_next(request)
+    if request.url.path not in apm.SKIP_PATHS:
+        apm.record(request.method, request.url.path, response.status_code, (time.perf_counter() - started) * 1000)
+    return response
+
+
+@app.middleware("http")
 async def check_origin(request: Request, call_next):
     if request.method in {"POST", "PATCH", "DELETE"} and request.url.path.startswith("/api"):
         origin = (request.headers.get("origin") or "").rstrip("/")
@@ -45,6 +60,7 @@ async def check_origin(request: Request, call_next):
 
 app.include_router(auth_router)
 app.include_router(account_router)
+app.include_router(admin_router)
 app.include_router(detection_router)
 app.include_router(report_router)
 app.include_router(draft_router)

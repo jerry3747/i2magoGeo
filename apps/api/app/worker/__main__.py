@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import sys
+import time
 
 from app.db import engine
 from app.migrations import ensure_schema
@@ -18,9 +19,33 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger("i2mago.worker")
 
 
+HEARTBEAT_PREFIX = "i2mago:worker:hb"
+HEARTBEAT_TTL = 30
+
+
+def beat(client, current: str = "") -> None:
+    """每轮写一次心跳。后台据此判断 worker 是否还活着、正在跑什么。"""
+    import json
+    import os
+    import socket
+
+    key = f"{HEARTBEAT_PREFIX}:{socket.gethostname()}:{os.getpid()}"
+    payload = {
+        "pid": os.getpid(),
+        "host": socket.gethostname(),
+        "beat_at": time.time(),
+        "current": current,
+    }
+    try:
+        client.set(key, json.dumps(payload), ex=HEARTBEAT_TTL)
+    except Exception:
+        logger.warning("心跳写入失败", exc_info=True)
+
+
 async def loop() -> None:
     client = redis_client()
     while True:
+        beat(client)
         expire_confirmations()
         item = client.brpop(QUEUE_KEY, timeout=5)
         if not item:
@@ -28,6 +53,7 @@ async def loop() -> None:
             continue
         kind, item_id = item[1].split(":", 1)
         logger.info("开始处理 %s %s", kind, item_id)
+        beat(client, f"{kind}:{item_id}")
         if kind == "task":
             await run_task(item_id)
         elif kind == "draft":
