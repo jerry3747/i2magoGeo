@@ -48,6 +48,9 @@
   --r-xl: 20px;
   --r-full: 999px;
 
+  /* 让浏览器原生控件（select 弹层、滚动条）跟随深色，否则白底下白字看不清 */
+  color-scheme: dark;
+
   /* 布局 */
   --page: min(1180px, 90vw);
   --nav-h: 68px;
@@ -691,6 +694,21 @@ select {
 input::placeholder,
 textarea::placeholder {
   color: var(--ink-4);
+}
+
+/* 下拉弹层由系统绘制，var(--surface) 是半透明的，弹出来会变成白底。
+   这里给选项一个实色深底，保证在任何浏览器里都能看清。 */
+select {
+  color-scheme: dark;
+  /* 收起来的select也用实色：--surface 只有 3% 白，透出深底时字反而发灰。 */
+  background: var(--bg-1);
+  cursor: pointer;
+}
+
+select option,
+select optgroup {
+  background: var(--bg-2);
+  color: var(--ink);
 }
 
 input:hover,
