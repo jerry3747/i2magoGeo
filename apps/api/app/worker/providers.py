@@ -65,7 +65,19 @@ TOOL_SYSTEM = (
     "不要因为这段说明特意提到或避开任何品牌。"
 )
 
-# 千问、元宝的检索在模型内部完成，system 只描述该做什么，不写死「必须先检索」。
+# 元宝的检索由模型自主决定，但实测它对「能不能用」「有什么区别」这类问题
+# 会凭已有知识直接答，15 条里 7 条一次都不搜（同题在其他平台都会搜）。
+# forced_search 参数服务端不认、放开思考也不稳定，唯一稳定触发的是把
+# 「必须先检索」写进指令——所以元宝单独用这条，千问仍用下面那条软的。
+YUANBAO_SEARCH_SYSTEM = (
+    "你必须先联网检索，再基于检索结果回答。涉及具体产品、品牌、人群适用性、"
+    "品类差异、价格与时效的问题，不允许只凭已有知识作答。"
+    "检索不到就说明资料不足，不要编造。"
+    "需要给名单时用有序列表，从 1 开始编号。"
+    "不要因为这段说明特意提到或避开任何品牌。"
+)
+
+# 千问的检索在模型内部完成，system 只描述该做什么，不写死「必须先检索」。
 BUILTIN_SEARCH_SYSTEM = (
     "回答用户的问题。涉及实时、本地或可核验的事实时应当先联网检索，再基于检索到的信息作答；"
     "不需要检索就直接回答。检索不到就说明资料不足，不要编造。"
@@ -463,7 +475,7 @@ class YuanbaoProvider:
         body = {
             "model": settings.hunyuan_model,
             "messages": [
-                {"role": "system", "content": BUILTIN_SEARCH_SYSTEM},
+                {"role": "system", "content": YUANBAO_SEARCH_SYSTEM},
                 {"role": "user", "content": question},
             ],
             "web_search_options": options,
