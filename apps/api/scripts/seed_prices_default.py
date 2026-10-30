@@ -1,0 +1,82 @@
+"""按官方文档写入默认单价。
+
+价格来源（2026-10-30 查）：
+- DeepSeek: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+  取高峰时段价（工作日 9–12、14–18 点）：输入 2 元/百万、缓存命中 0.04、输出 8 元/百万；
+  搜索 5 元 / 1000 次。空闲时段是半价，这里取上限，避免低估。
+- 豆包: https://docs.volcengine.com/docs/ark/model-pricing
+  doubao-seed-2.1-lite 在线推理（常规）：输入 0.80、缓存命中 0.16、输出 2.70 元/百万。
+- 千问: https://platform.qianwenai.com/docs/developer-guides/getting-started/model-prices
+  qwen-plus ≤128K 非思考：输入 0.8、输出 2.0、隐式缓存命中 0.16 元/百万。
+- 混元: https://cloud.tencent.com/document/product/1823/130055
+  Hy3：输入 1、输出 4、缓存命中 0.25 元/百万。
+
+换算：库里的单位是「元 / 1K tokens」，所以每百万价除以 1000。
+搜索：只有 DeepSeek 单列计费；豆包搜索接口、千问与元宝的内置检索没有单列价格，
+按 0 记（这几家的检索消耗已经体现在输入 token 里），note 写明。
+
+用法：python -m scripts.seed_prices_default
+"""
+
+from datetime import datetime, timezone
+
+from app.db import SessionLocal
+from app.models import PriceRule
+from app.services.pricing import reset_cache
+
+# provider, model(空=通配), input/1K, cached/1K, output/1K, search/次, 备注
+TABLE = [
+    ("deepseek", "deepseek-flash", 0.002, 0.00004, 0.008, 0.005, "DeepSeek 官方价·高峰时段"),
+    ("internal", "deepseek-flash", 0.002, 0.00004, 0.008, 0.0, "内部推理走 DeepSeek，同价"),
+    ("doubao", "doubao-seed-2-1-lite-260915", 0.0008, 0.00016, 0.0027, 0.0, "方舟官方价·在线常规；搜索未单列"),
+    ("qwen", "qwen-plus", 0.0008, 0.00016, 0.002, 0.0, "千问官方价·≤128K 非思考；检索含在 token 内"),
+    ("yuanbao", "hy3", 0.001, 0.00025, 0.004, 0.0, "腾讯云 TokenHub 官方价；检索含在 token 内"),
+]
+
+
+def main() -> None:
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        written = 0
+        for provider, model, chat_in, cached, chat_out, search, note in TABLE:
+            for kind, price in (
+                ("chat_input", chat_in),
+                ("chat_input_cached", cached),
+                ("chat_output", chat_out),
+                ("search_call", search),
+            ):
+                db.query(PriceRule).filter(
+                    PriceRule.provider == provider,
+                    PriceRule.model == model,
+                    PriceRule.kind == kind,
+                ).delete(synchronize_session=False)
+                db.add(
+                    PriceRule(
+                        provider=provider,
+                        model=model,
+                        kind=kind,
+                        unit_price=price,
+                        unit="per_call" if kind == "search_call" else "per_1k_tokens",
+                        currency="CNY",
+                        effective_from=now,
+                        note=note,
+                    )
+                )
+                written += 1
+        db.commit()
+        reset_cache()
+
+        rows = db.query(PriceRule).order_by(PriceRule.provider, PriceRule.kind).all()
+        print(f"写入 {written} 条，当前价目：")
+        for row in rows:
+            print(
+                f"  {row.provider:9} {row.model or '*':30} {row.kind:18} "
+                f"{float(row.unit_price):.6f} 元/{row.unit}"
+            )
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    main()
