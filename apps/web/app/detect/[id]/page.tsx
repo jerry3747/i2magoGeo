@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
+import { describeEta } from "../../../lib/eta";
 
 type QueryItem = { cluster: string; text: string; search_terms?: string[] };
 type Cognition = {
@@ -27,8 +28,8 @@ type Progress = {
   providers: Record<string, { done: number; failed: number; total: number }>;
   cognition?: Cognition;
   queries?: QueryItem[];
-  eta_seconds?: number | null;
-  elapsed_seconds?: number;
+  /** 预估剩余时间的区间（秒）。不给精确秒数，界面只写「约 4–6 分钟」。 */
+  eta_range?: [number, number] | null;
 };
 
 const STAGES = ["意图识别", "建立认知", "关键词构建", "多平台采样", "生成报告"];
@@ -165,7 +166,7 @@ export default function DetectPage() {
   const finished = ["completed", "partial", "failed", "cancelled"].includes(data.status);
   const waiting = data.status === "awaiting_confirmation";
   const running = !finished && !waiting && shown === live;
-  const eta = data.eta_seconds ?? null;
+  const etaText = finished || waiting ? "" : describeEta(data.eta_range);
 
   function openStage(stage: number) {
     if (stage > shown) return;
@@ -199,7 +200,11 @@ export default function DetectPage() {
             })}
           </div>
         </div>
-        <EtaPanel eta={eta} elapsed={data.elapsed_seconds ?? 0} finished={finished} waiting={waiting} />
+        {etaText && (
+          <div className="stage-eta">
+            <p className="stage-eta-text">{etaText}</p>
+          </div>
+        )}
       </div>
       <MindCanvas
         key={STAGES[view]}
@@ -210,50 +215,6 @@ export default function DetectPage() {
         onRetry={retry}
         onOpen={() => data.report_id && router.push(`/reports/${data.report_id}`)}
       />
-    </div>
-  );
-}
-
-function formatDuration(total: number) {
-  const seconds = Math.max(0, Math.round(total));
-  if (seconds < 60) return `${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours} 小时 ${minutes % 60} 分`;
-}
-
-function EtaPanel({
-  eta,
-  elapsed,
-  finished,
-  waiting,
-}: {
-  eta: number | null;
-  elapsed: number;
-  finished: boolean;
-  waiting: boolean;
-}) {
-  const total = eta === null ? null : elapsed + eta;
-  const ratio = total && total > 0 ? Math.min(100, (elapsed / total) * 100) : 0;
-  return (
-    <div className="stage-eta">
-      <p className="stage-eta-label">
-        {finished ? "本次检测" : waiting ? "等待确认" : "预计完成"}
-      </p>
-      <p className="stage-eta-value">
-        {finished ? "已结束" : waiting ? "暂停中" : eta === null ? "估算中" : formatDuration(eta)}
-      </p>
-      {!finished && !waiting && (
-        <div className="stage-eta-bar" aria-hidden="true">
-          <i style={{ width: `${ratio}%` }} />
-        </div>
-      )}
-      <p className="stage-eta-sub">
-        已用 {formatDuration(elapsed)}
-        {!finished && !waiting && eta !== null ? ` · 共约 ${formatDuration(elapsed + eta)}` : ""}
-      </p>
     </div>
   );
 }

@@ -136,3 +136,20 @@ def remaining_seconds(db: Session, task: Task, now: datetime | None = None) -> i
                 return max(10, int((total - done) / rate) + tail)
 
     return max(15, int(budget - elapsed))
+
+
+def remaining_range(db: Session, task: Task, now: datetime | None = None) -> tuple[int, int] | None:
+    """预估时间的区间，给界面写「约 4–6 分钟」用。
+
+    给区间而不是一个精确秒数，是因为这个估算本来就没有秒级精度：界面上的数字
+    每 2 秒变一次会变成倒计时，越看越焦虑，而且准不准一目了然。区间宽窄按阶段
+    给——采样阶段有实测速率校正，误差小；出题和出稿阶段只能靠经验预算，放宽些。
+    """
+    eta = remaining_seconds(db, task, now=now)
+    if eta is None:
+        return None
+    if task.status == "running_sampling":
+        low, high = 0.85, 1.15
+    else:
+        low, high = 0.75, 1.25
+    return max(30, int(eta * low)), max(60, int(eta * high))

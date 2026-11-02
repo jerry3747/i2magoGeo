@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, points } from "../../lib/api";
+import { etaShort } from "../../lib/eta";
 
 type Item = {
   task_id: string;
@@ -15,20 +16,11 @@ type Item = {
   status: string;
   core_metric: number | null;
   can_retest: boolean;
-  /** 进行中的任务才有，剩余秒数。终态为 null。 */
-  eta_seconds?: number | null;
+  /** 进行中的任务才有，剩余时间区间（秒）。终态为 null。 */
+  eta_range?: [number, number] | null;
 };
 
 const DONE_STATUS = ["completed", "partial", "failed", "cancelled"];
-
-function formatDuration(total: number) {
-  const seconds = Math.max(0, Math.round(total));
-  if (seconds < 60) return `${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
-  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
-}
 
 const TYPE: Record<string, string> = {
   brand: "品牌",
@@ -231,8 +223,8 @@ export default function ReportsPage() {
                     </td>
                     <td>
                       <span className={`badge ${state.cls}`}>{state.text}</span>
-                      {!DONE_STATUS.includes(item.status) && item.eta_seconds != null && (
-                        <span className="eta-inline">约 {formatDuration(item.eta_seconds)}</span>
+                      {!DONE_STATUS.includes(item.status) && item.eta_range && (
+                        <span className="eta-inline">{etaShort(item.eta_range)}</span>
                       )}
                     </td>
                     <td className="num">
