@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { api, points } from "../../lib/api";
+import { api } from "../../lib/api";
 import { etaShort } from "../../lib/eta";
 
 type Item = {
@@ -14,7 +14,6 @@ type Item = {
   detected_type: string;
   template: string;
   status: string;
-  core_metric: number | null;
   can_retest: boolean;
   /** 进行中的任务才有，剩余时间区间（秒）。终态为 null。 */
   eta_range?: [number, number] | null;
@@ -194,7 +193,6 @@ export default function ReportsPage() {
                 <th>主体</th>
                 <th>类型</th>
                 <th>状态</th>
-                <th className="num">核心指标</th>
                 <th style={{ width: 220 }}></th>
               </tr>
             </thead>
@@ -225,18 +223,6 @@ export default function ReportsPage() {
                       <span className={`badge ${state.cls}`}>{state.text}</span>
                       {!DONE_STATUS.includes(item.status) && item.eta_range && (
                         <span className="eta-inline">{etaShort(item.eta_range)}</span>
-                      )}
-                    </td>
-                    <td className="num">
-                      {item.core_metric === null ? (
-                        <span style={{ color: "var(--ink-4)" }}>—</span>
-                      ) : isCompare ? (
-                        <span className={`delta ${item.core_metric >= 0 ? "up" : "down"}`}>
-                          {item.core_metric > 0 ? "↑ " : item.core_metric < 0 ? "↓ " : ""}
-                          {points(item.core_metric)} pt
-                        </span>
-                      ) : (
-                        `${(item.core_metric * 100).toFixed(1)}%`
                       )}
                     </td>
                     <td>
