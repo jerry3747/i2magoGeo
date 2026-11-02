@@ -7,7 +7,15 @@ import { PLATFORM, time } from "../../../lib/admin";
 
 type Monitor = {
   queue: { length: number };
-  workers: Array<{ pid: number; host: string; beat_at: number; current: string; alive: boolean }>;
+  workers: Array<{
+    pid: number;
+    host: string;
+    beat_at: number;
+    current: string;
+    alive: boolean;
+    busy?: number;
+    capacity?: number;
+  }>;
   active_tasks: Record<string, number>;
   stuck_tasks: Array<{ id: string; status: string; created_at: string }>;
   api: { count: number; p50: number; p95: number; max: number; rps: number; errors_by_status: Record<string, number>; window_minutes: number };
@@ -156,6 +164,7 @@ export default function AdminMonitor() {
                     <th>主机</th>
                     <th>PID</th>
                     <th>状态</th>
+                    <th>并发占用</th>
                     <th>正在处理</th>
                     <th>最后心跳</th>
                   </tr>
@@ -169,6 +178,9 @@ export default function AdminMonitor() {
                         <span className={`badge ${worker.alive ? "brand" : "danger"}`}>
                           {worker.alive ? "在线" : "心跳超时"}
                         </span>
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {worker.capacity ? `${worker.busy ?? 0} / ${worker.capacity}` : "—"}
                       </td>
                       <td style={{ fontSize: 12 }}>{worker.current || "空闲"}</td>
                       <td className="mono" style={{ fontSize: 12, color: "var(--ink-3)" }}>

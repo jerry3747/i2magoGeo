@@ -32,15 +32,18 @@ Start-Process -FilePath $python `
     -RedirectStandardError (Join-Path $logDir "api.err.log")
 Write-Host "    已启动，日志 .local\api.out.log"
 
-# worker 进程数从 .env 的 WORKER_COUNT 读，默认 3。每个 worker 同时处理一个任务，
-# 想提高并发就调这个数，但要注意平台 API 的总并发（全局槽位会兜住限额）。
-$workerCount = 3
+# 并发单位是任务，不是进程：每个 worker 进程内同时跑 MAX_CONCURRENT_TASKS 个任务。
+# WORKER_COUNT 只影响 CPU 并行度（大块 JSON 解析），默认 1 个就够。
+$workerCount = 1
+$taskConcurrency = 8
 $envFile = Join-Path $root ".env"
 if (Test-Path $envFile) {
-    $match = Select-String -Path $envFile -Pattern '^WORKER_COUNT=(\d+)' | Select-Object -First 1
-    if ($match) { $workerCount = [int]$match.Matches[0].Groups[1].Value }
+    $m = Select-String -Path $envFile -Pattern '^WORKER_COUNT=(\d+)' | Select-Object -First 1
+    if ($m) { $workerCount = [int]$m.Matches[0].Groups[1].Value }
+    $m = Select-String -Path $envFile -Pattern '^MAX_CONCURRENT_TASKS=(\d+)' | Select-Object -First 1
+    if ($m) { $taskConcurrency = [int]$m.Matches[0].Groups[1].Value }
 }
-Write-Host "==> 4/4 启动 $workerCount 个 Worker 与 Web (3000)"
+Write-Host "==> 4/4 启动 $workerCount 个 Worker（每个并发 $taskConcurrency 个任务）与 Web (3000)"
 for ($i = 1; $i -le $workerCount; $i++) {
     Start-Process -FilePath $python `
         -ArgumentList "-m","app.worker" `
@@ -58,4 +61,4 @@ Write-Host ""
 Write-Host "API  http://127.0.0.1:8000/docs"
 Write-Host "Web  http://127.0.0.1:3000"
 Write-Host ""
-Write-Host "提示：Worker 必须运行，否则检测会一直停在「排队中」。worker 数量见 .env 的 WORKER_COUNT。"
+Write-Host "提示：Worker 必须运行，否则检测会一直停在「排队中」。同时并发数见 .env 的 MAX_CONCURRENT_TASKS。"

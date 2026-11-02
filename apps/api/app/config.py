@@ -22,11 +22,15 @@ class Settings(BaseSettings):
     # 数据库连接池。每个进程各持一份，总额要留在 Postgres max_connections 以内。
     db_pool_size: int = 8
     db_max_overflow: int = 12
-    # worker 一次只跑一个任务，DB 操作串行，连接需求远小于 API。
-    worker_db_pool_size: int = 3
-    worker_db_max_overflow: int = 2
-    # 并行消费的 worker 进程数。每个任务一个进程，吞吐大致线性。
-    worker_count: int = 3
+    # worker 每个进程同时跑 MAX_CONCURRENT_TASKS 个任务，每个任务同一时刻占一条连接。
+    # 留 0 表示按并发任务数自动取值（并发数 + 2）。
+    worker_db_pool_size: int = 0
+    worker_db_max_overflow: int = 4
+    # 单个 worker 进程内同时处理几个任务。并发单位是任务，不是进程——
+    # 用户点一次检测就占一个槽位，跟起几个进程无关。
+    max_concurrent_tasks: int = 6
+    # 跑几个 worker 进程。只影响 CPU 并行度（大块 JSON 解析），不是并发上限。
+    worker_count: int = 1
 
     # 管理员邮箱，逗号分隔。启动时把这些账号的 is_admin 置为 true。
     admin_emails: str = ""

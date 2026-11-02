@@ -1,4 +1,8 @@
-"""独立工作进程。API 只负责入队。"""
+"""独立工作进程。API 只负责入队。
+
+进程不是并发单位：一个进程内同时跑 MAX_CONCURRENT_TASKS 个任务，各自独立事件
+循环（见 dispatch.py）。WORKER_COUNT 只决定 CPU 并行度，通常 1–2 个就够。
+"""
 
 import os
 
@@ -6,13 +10,16 @@ import os
 os.environ.setdefault("I2MAGO_ROLE", "worker")
 
 import asyncio
+import json
 import logging
+import socket
 import sys
-import time
 
+from app.config import get_settings
 from app.db import engine
 from app.migrations import ensure_schema
 from app.queue import QUEUE_KEY, redis_client
+from app.worker.dispatch import TaskRunner, beat_payload
 from app.worker.pipeline import expire_confirmations, run_draft, run_task
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -23,46 +30,52 @@ if hasattr(sys.stderr, "reconfigure"):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("i2mago.worker")
 
-
+settings = get_settings()
 HEARTBEAT_PREFIX = "i2mago:worker:hb"
 HEARTBEAT_TTL = 30
+HOST = socket.gethostname()
+PID = os.getpid()
 
 
-def beat(client, current: str = "") -> None:
-    """每轮写一次心跳。后台据此判断 worker 是否还活着、正在跑什么。"""
-    import json
-    import os
-    import socket
+async def handle(kind: str, item_id: str) -> None:
+    if kind == "task":
+        await run_task(item_id)
+    elif kind == "draft":
+        await run_draft(item_id)
+    else:
+        logger.warning("未知的队列消息类型 %s", kind)
 
-    key = f"{HEARTBEAT_PREFIX}:{socket.gethostname()}:{os.getpid()}"
-    payload = {
-        "pid": os.getpid(),
-        "host": socket.gethostname(),
-        "beat_at": time.time(),
-        "current": current,
-    }
-    try:
-        client.set(key, json.dumps(payload), ex=HEARTBEAT_TTL)
-    except Exception:
-        logger.warning("心跳写入失败", exc_info=True)
+
+def make_beat(client, capacity: int):
+    def beat(busy: int, tasks: list[str]) -> None:
+        key = f"{HEARTBEAT_PREFIX}:{HOST}:{PID}"
+        try:
+            client.set(key, json.dumps(beat_payload(PID, HOST, busy, capacity, tasks)), ex=HEARTBEAT_TTL)
+        except Exception:
+            logger.warning("心跳写入失败", exc_info=True)
+
+    return beat
+
+
+async def housekeeping() -> None:
+    """确认超时清理，跟任务调度分开跑，别占着任务槽位。"""
+    while True:
+        try:
+            await asyncio.to_thread(expire_confirmations)
+        except Exception:
+            logger.warning("确认超时清理失败", exc_info=True)
+        await asyncio.sleep(60)
 
 
 async def loop() -> None:
+    capacity = settings.max_concurrent_tasks
     client = redis_client()
-    while True:
-        beat(client)
-        expire_confirmations()
-        item = client.brpop(QUEUE_KEY, timeout=5)
-        if not item:
-            await asyncio.sleep(0.1)
-            continue
-        kind, item_id = item[1].split(":", 1)
-        logger.info("开始处理 %s %s", kind, item_id)
-        beat(client, f"{kind}:{item_id}")
-        if kind == "task":
-            await run_task(item_id)
-        elif kind == "draft":
-            await run_draft(item_id)
+    runner = TaskRunner(handle, concurrency=capacity, on_beat=make_beat(client, capacity))
+    logger.info("worker %s 就绪，最多同时处理 %d 个任务", PID, capacity)
+    await asyncio.gather(
+        runner.serve(client, QUEUE_KEY),
+        housekeeping(),
+    )
 
 
 def main() -> None:
