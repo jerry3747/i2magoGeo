@@ -27,10 +27,32 @@ def classify_input(value: str) -> tuple[str, str | None]:
 
 
 def decide_intent(rule_type: str, model: dict | None) -> tuple[str, bool, str]:
-    """规则与模型冲突时停在待确认，不静默改类型。"""
+    """按规则定检测类型，不靠词库、不再让用户确认。
+
+    判断标准是「输入指的是一类产品，还是一个品牌」，落到一个可验证的量上：rest
+    ——把品牌名去掉后剩下的部分。rest 里还有产品或类别词，就是品类；什么都不剩，
+    才是品牌。
+
+    所以「博朗剃须刀」「戴森吹风机」「维达冰感湿巾」这类「品牌 + 产品」的输入一律
+    是品类，模型即使判成 brand 也翻不动——它的 rest 里明摆着有「剃须刀」。
+    反过来「博朗」这种只有品牌名的，rest 为空，就是品牌检测。
+
+    模型没按格式返回 rest（字段缺失）时不采信它的 brand 判断，按品类走：误判成品类
+    只是问题设计口径不同，误判成品牌会去抓官网，整条流程都跑偏。
+    """
     if not model or model.get("unavailable"):
         return rule_type, False, "意图模型不可用，沿用规则"
-    suggested = model.get("suggested_type")
-    if model.get("conflict") and suggested in {"brand", "category"} and suggested != rule_type:
-        return rule_type, True, str(model.get("reason") or "请确认这是品牌还是品类")
-    return rule_type, False, ""
+    if rule_type == "brand":
+        # 官网链接本身就是品牌，没有争议。
+        return rule_type, False, ""
+    if model.get("suggested_type") != "brand":
+        return rule_type, False, ""
+    rest = model.get("rest")
+    if rest is None:
+        # 没返回 rest 说明没按格式走，不采信这个 brand 判断。
+        return rule_type, False, ""
+    if str(rest).strip():
+        # 去掉品牌名后还有产品或类别词 —— 就是品类，到此为止。
+        return rule_type, False, ""
+    # 什么都不剩：输入就是一个品牌名，直接按品牌走。
+    return "brand", False, str(model.get("reason") or "输入只有品牌名，按品牌检测处理")

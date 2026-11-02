@@ -110,7 +110,13 @@ async def deepseek_json(system: str, user: str) -> dict:
 
 
 INTENT_SYSTEM = (
-    "你只输出 JSON。字段 suggested_type 只能是 brand 或 category；"
-    "conflict 为布尔值，只有当规则初判明显错误时才为 true；reason 为一句中文。"
-    "不要编造资质。规则初判为 brand 表示用户输入的是官网链接，为 category 表示用户输入的是名称。"
+    "你只输出 JSON：suggested_type、conflict、reason、rest。\n"
+    "判断标准只有一条：输入说的是「一类产品」，还是「一个品牌」。\n"
+    "· category（品类）：输入指出了要检测的产品或类别。带品牌名也算品类——品牌只是修饰，"
+    "检测对象仍然是那个产品。例如：博朗剃须刀、戴森吹风机、维达冰感湿巾、电动牙刷、剃须刀。\n"
+    "· brand（品牌）：输入只是一个品牌本身，没有指出任何产品或类别。例如：博朗、戴森。\n"
+    "rest 填「把品牌名去掉后剩下的部分」，输入里没有品牌名就照抄原文。\n"
+    "判断就看 rest：rest 里还有产品或类别词就是 category，什么都不剩才是 brand。\n"
+    "出现知名品牌不等于品牌检测，不要因为输入里有品牌名就判成 brand。\n"
+    "conflict 只在规则初判与上述结论矛盾时为 true，reason 用一句中文说明。"
 )

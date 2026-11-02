@@ -179,14 +179,20 @@ async def step_intent(task_id: str, llm) -> None:
             INTENT_SYSTEM,
             f"规则初判：{rule_type}\n用户输入：{subject.input_text}",
         )
-        _rule, conflict, note = decide_intent(rule_type, model if isinstance(model, dict) else {"unavailable": True})
+        final_type, conflict, note = decide_intent(rule_type, model if isinstance(model, dict) else {"unavailable": True})
         meta = dict(task.meta or {})
         meta["intent_note"] = note
+        meta["intent_rule"] = rule_type
         if conflict:
             meta["conflict_reason"] = note
             task.meta = meta
             task.status = "awaiting_confirmation"
         else:
+            # 判定结果必须落到主体上：品牌检测和品类检测走的是两条不同的认知与
+            # 出题路径，类型只写进 meta 而不改 subject，等于白判。
+            if subject.detected_type != final_type:
+                meta["intent_switched"] = f"{subject.detected_type} -> {final_type}"
+                subject.detected_type = final_type
             task.meta = meta
             task.status = "running_cognition"
         db.commit()
