@@ -13,6 +13,7 @@
 
 import json
 import logging
+import re
 from urllib.parse import urlparse
 
 from app.models import utcnow
@@ -33,7 +34,10 @@ KNOWN_DOMAINS = {
     "smzdm.com": ("什么值得买", "ugc"),
     "baike.baidu.com": ("百度百科", "encyclopedia"),
     "baike.sogou.com": ("搜狗百科", "encyclopedia"),
+    "baike.com": ("互动百科", "encyclopedia"),
     "wikipedia.org": ("维基百科", "encyclopedia"),
+    "gmw.cn": ("光明网", "media"),
+    "dahenews.cn": ("大河网", "media"),
     "jd.com": ("京东", "commerce"),
     "taobao.com": ("淘宝", "commerce"),
     "tmall.com": ("天猫", "commerce"),
@@ -45,6 +49,10 @@ KNOWN_DOMAINS = {
     "liepin.com": ("猎聘", "directory"),
     "maigoo.com": ("买购网", "directory"),
 }
+
+# 域名换成中文名后残下的子域名前缀：wglj.广州市政府官网、m.互动百科。
+# 只抹「后面紧跟中文」的那一段，不会误伤 V2EX 这类纯英文名。
+_SUBDOMAIN_PREFIX = re.compile(r"\b(?:[a-z0-9][a-z0-9\-]*\.)+(?=[\u4e00-\u9fff])")
 
 
 def _pct(num: int, den: int) -> float:
@@ -67,6 +75,25 @@ def _label(domain: str) -> tuple[str, str]:
         if domain == suffix or domain.endswith("." + suffix):
             return label
     return ("其他站点", "other")
+
+
+def _relabel_domains(value, names: dict[str, str]):
+    """把洞察里出现的域名换成人能直接读的平台名。
+
+    按长度倒序替换：先换 post.m.smzdm.com，再换 smzdm.com，否则前者会被后者
+    切成「post.m.什么值得买」。换完再抹掉残下的子域名前缀——映射表只认主域，
+    wglj.gz.gov.cn 会剩成「wglj.广州市政府官网」。
+    """
+    if isinstance(value, str):
+        for domain in sorted(names, key=len, reverse=True):
+            if domain in value:
+                value = value.replace(domain, names[domain])
+        return _SUBDOMAIN_PREFIX.sub("", value)
+    if isinstance(value, list):
+        return [_relabel_domains(item, names) for item in value]
+    if isinstance(value, dict):
+        return {key: _relabel_domains(item, names) for key, item in value.items()}
+    return value
 
 
 def _mentioned(sample: dict) -> bool:
@@ -360,6 +387,9 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
             "domains": [
                 {
                     "domain": row["domain"],
+                    # 报告里的信源一律用中文名（图表就是这么显示的），模型照着写，
+                    # 就不会把域名直接抄进洞察文案。
+                    "platform": row["platform"],
                     "count": row["count"],
                     "platform_count": row["platform_count"],
                     "target": row["target"],
@@ -497,6 +527,18 @@ async def enrich(db, task_id, llm, target: str, questions: list[dict]) -> dict:
         if patch and patch.get("platform"):
             row["platform"] = patch["platform"]
             row["type"] = patch["type"]
+
+    # 洞察文案里的信源统一换成人看的平台名。模型写的是 post.smzdm.com 这种域名，
+    # 图表用的是「什么值得买」——同一份报告两套叫法，读起来对不上。这里按最终
+    # 定名改写，长尾站点保留原样（「其他站点」没有信息量，改完反而更看不懂）。
+    if narrative:
+        names = {
+            row["domain"]: row["platform"]
+            for row in source_rows
+            if row.get("platform") and row["platform"] != "其他站点"
+        }
+        if names:
+            narrative = _relabel_domains(narrative, names)
 
     # 平台内部的信源分布：该平台的引用来自哪些信源平台，取前十。
     domain_platform = {row["domain"]: row["platform"] for row in source_rows}
