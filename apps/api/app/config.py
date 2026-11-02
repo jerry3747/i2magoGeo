@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # 数据库连接池。每个进程各持一份，总额要留在 Postgres max_connections 以内。
     db_pool_size: int = 8
     db_max_overflow: int = 12
+    # worker 一次只跑一个任务，DB 操作串行，连接需求远小于 API。
+    worker_db_pool_size: int = 3
+    worker_db_max_overflow: int = 2
     # 并行消费的 worker 进程数。每个任务一个进程，吞吐大致线性。
     worker_count: int = 3
 

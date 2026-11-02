@@ -1,5 +1,10 @@
 """独立工作进程。API 只负责入队。"""
 
+import os
+
+# 必须在 import app.db 之前标记角色：连接池按角色取值，worker 用小的那份。
+os.environ.setdefault("I2MAGO_ROLE", "worker")
+
 import asyncio
 import logging
 import sys

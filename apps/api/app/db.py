@@ -1,5 +1,6 @@
 """数据库会话。"""
 
+import os
 from collections.abc import Iterator
 
 from sqlalchemy import create_engine
@@ -8,13 +9,23 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_settings
 
 settings = get_settings()
-# 默认池是 5 + 溢出 10 = 15 个连接，多 worker 并行 + 后台看板一起打时容易排队。
-# 每个进程 20 个，4 个进程 80，仍在 PG 默认 100 的上限内。
+
+# 连接池按进程角色分开配。Postgres 的 max_connections 默认只有 100，而
+# 「每个进程都开 20 个」在 5 个 worker 时就会撞顶，所以不能一刀切：
+#   - API：要同时接很多 HTTP 请求，给足 20；
+#   - worker：一次只跑一个任务，DB 操作是串行的，3+2 就够，留出进程数的余量。
+# 总量 = (API 20) + worker 数 × 5，10 个 worker 也只有 70。
+_ROLE = os.environ.get("I2MAGO_ROLE", "api")
+if _ROLE == "worker":
+    _pool_size, _max_overflow = settings.worker_db_pool_size, settings.worker_db_max_overflow
+else:
+    _pool_size, _max_overflow = settings.db_pool_size, settings.db_max_overflow
+
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
-    pool_size=settings.db_pool_size,
-    max_overflow=settings.db_max_overflow,
+    pool_size=_pool_size,
+    max_overflow=_max_overflow,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
