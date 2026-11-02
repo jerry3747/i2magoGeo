@@ -13,6 +13,7 @@ from app.models import Cognition, Draft, Mention, Query, QuerySet, Report, Sampl
 from app.queue import enqueue
 from app.quota import freeze, settle
 from app.risk import client_ip, log_event, rate_ok
+from app.services.eta import remaining_seconds
 
 router = APIRouter(prefix="/api/reports")
 
@@ -76,6 +77,9 @@ def list_reports(request: Request, detected_type: str = "", status: str = ""):
                     "template": report.template if report else task.kind,
                     "status": task.status,
                     "core_metric": _core(report, subject.detected_type),
+                    # 进行中的任务给个剩余时间，列表里不用点进去猜。
+                    # 只对没结束的算，终态是 None，省掉每行的额外查询。
+                    "eta_seconds": None if task.status in TERMINAL else remaining_seconds(db, task),
                     "can_retest": bool(
                         task.kind == "baseline" and task.status in {"completed", "partial"} and report and task.query_set_id
                     ),

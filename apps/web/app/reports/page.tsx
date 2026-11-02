@@ -15,7 +15,20 @@ type Item = {
   status: string;
   core_metric: number | null;
   can_retest: boolean;
+  /** 进行中的任务才有，剩余秒数。终态为 null。 */
+  eta_seconds?: number | null;
 };
+
+const DONE_STATUS = ["completed", "partial", "failed", "cancelled"];
+
+function formatDuration(total: number) {
+  const seconds = Math.max(0, Math.round(total));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+}
 
 const TYPE: Record<string, string> = {
   brand: "品牌",
@@ -69,6 +82,18 @@ export default function ReportsPage() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, []);
+
+  // 有任务在跑时定时刷新，剩余时间和状态才会变化；都结束了就停掉，不白轮询。
+  const running = items.filter((item) => !DONE_STATUS.includes(item.status)).length;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => {
+      api<{ items: Item[] }>("/api/reports")
+        .then((data) => setItems(data.items))
+        .catch(() => undefined);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [running]);
 
   // 只有结束的检测能删，进行中的还在写样本。
   function deletable(item: Item) {
@@ -206,6 +231,9 @@ export default function ReportsPage() {
                     </td>
                     <td>
                       <span className={`badge ${state.cls}`}>{state.text}</span>
+                      {!DONE_STATUS.includes(item.status) && item.eta_seconds != null && (
+                        <span className="eta-inline">约 {formatDuration(item.eta_seconds)}</span>
+                      )}
                     </td>
                     <td className="num">
                       {item.core_metric === null ? (

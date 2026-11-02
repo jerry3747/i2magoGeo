@@ -15,6 +15,7 @@ from app.queue import enqueue
 from app.risk import client_ip, log_event, rate_ok
 from app.security import fingerprint_hash
 from app.services.classify import classify_input, normalize_input
+from app.services.eta import remaining_seconds
 
 router = APIRouter(prefix="/api/detections")
 RESUME = {"running_intent", "running_cognition", "running_queries", "running_sampling", "running_stats", "running_report"}
@@ -170,6 +171,9 @@ def progress(task_id: str, request: Request):
             "report_id": str(report.id) if report else None,
             "cognition": board["cognition"],
             "queries": board["queries"],
+            # 预估剩余时间。进度页左侧一直显示，用户不用猜「还要多久」。
+            "eta_seconds": remaining_seconds(db, task),
+            "elapsed_seconds": int((utcnow() - task.created_at).total_seconds()),
         }
     finally:
         db.close()

@@ -27,6 +27,8 @@ type Progress = {
   providers: Record<string, { done: number; failed: number; total: number }>;
   cognition?: Cognition;
   queries?: QueryItem[];
+  eta_seconds?: number | null;
+  elapsed_seconds?: number;
 };
 
 const STAGES = ["意图识别", "建立认知", "关键词构建", "多平台采样", "生成报告"];
@@ -71,10 +73,35 @@ export default function DetectPage() {
   const [metrics, setMetrics] = useState({ step: 160, center: 320 });
   const [picked, setPicked] = useState<number | null>(null);
   const live = data ? stageIndex(data) : 0;
+  // 展示用的步骤落后于真实状态：后端一步可能只花几秒，2 秒轮询一次就会直接跳过去，
+  // 右边的结果还没看清就换了。这里一次只推进一格，每格至少停 MIN_DWELL。
+  const [shown, setShown] = useState(0);
+  const shownAt = useRef(Date.now());
+  const settled = useRef(false);
+
+  useEffect(() => {
+    if (!data) return;
+    // 第一次拿到数据（含打开一份已完成的任务）直接落到当前步，不要让历史任务
+    // 进来还要把五个步骤重放一遍。
+    if (!settled.current) {
+      settled.current = true;
+      setShown(stageIndex(data));
+      shownAt.current = Date.now();
+      return;
+    }
+    if (live <= shown) return;
+    const MIN_DWELL = 2600;
+    const wait = Math.max(0, MIN_DWELL - (Date.now() - shownAt.current));
+    const timer = setTimeout(() => {
+      setShown((prev) => Math.min(live, prev + 1));
+      shownAt.current = Date.now();
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [data, live, shown]);
 
   useEffect(() => {
     setPicked(null);
-  }, [live]);
+  }, [shown]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -132,53 +159,101 @@ export default function DetectPage() {
     return error ? <p className="hint">{error}</p> : <p className="loading">正在读取进度</p>;
   }
 
-  const view = picked === null ? live : picked;
+  const view = picked === null ? shown : picked;
   // 当前查看的步骤上下居中。进度向前时跟着滚，也可以点已完成的步骤回头看。
   const offset = metrics.center - view * metrics.step - metrics.step / 2;
-  const running = !["completed", "partial", "failed", "cancelled", "awaiting_confirmation"].includes(
-    data.status
-  );
+  const finished = ["completed", "partial", "failed", "cancelled"].includes(data.status);
+  const waiting = data.status === "awaiting_confirmation";
+  const running = !finished && !waiting && shown === live;
+  const eta = data.eta_seconds ?? null;
 
   function openStage(stage: number) {
-    if (stage > live) return;
-    setPicked(stage === live ? null : stage);
+    if (stage > shown) return;
+    setPicked(stage === shown ? null : stage);
   }
 
   return (
     <div className="detect-screen">
-      <div className="stage-window" ref={railRef} aria-label="检测阶段">
-        <div className="stage-track" style={{ transform: `translateY(${offset}px)` }}>
-          {STAGES.map((label, stage) => {
-            const viewing = stage === view;
-            const reachable = stage <= live;
-            return (
-              <button
-                key={label}
-                type="button"
-                className={viewing ? "stage-item active" : reachable ? "stage-item done" : "stage-item"}
-                style={{ height: metrics.step }}
-                disabled={!reachable}
-                onClick={() => openStage(stage)}
-              >
-                <span className="num">
-                  {String(stage + 1).padStart(2, "0")}
-                  {reachable && stage < live ? " ✓" : ""}
-                </span>
-                {label}
-              </button>
-            );
-          })}
+      <div className="detect-rail">
+        <div className="stage-window" ref={railRef} aria-label="检测阶段">
+          <div className="stage-track" style={{ transform: `translateY(${offset}px)` }}>
+            {STAGES.map((label, stage) => {
+              const viewing = stage === view;
+              const reachable = stage <= shown;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  className={viewing ? "stage-item active" : reachable ? "stage-item done" : "stage-item"}
+                  style={{ height: metrics.step }}
+                  disabled={!reachable}
+                  onClick={() => openStage(stage)}
+                >
+                  <span className="num">
+                    {String(stage + 1).padStart(2, "0")}
+                    {reachable && stage < shown ? " ✓" : ""}
+                  </span>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
+        <EtaPanel eta={eta} elapsed={data.elapsed_seconds ?? 0} finished={finished} waiting={waiting} />
       </div>
       <MindCanvas
         key={STAGES[view]}
-        caption={view === live ? data.display_name || data.input_text || "" : `回看 · ${STAGES[view]}`}
-        running={running && view === live}
-        branches={branchesFor(data, view, live)}
+        caption={view === shown ? data.display_name || data.input_text || "" : `回看 · ${STAGES[view]}`}
+        running={running && view === shown}
+        branches={branchesFor(data, view, shown)}
         onChoose={choose}
         onRetry={retry}
         onOpen={() => data.report_id && router.push(`/reports/${data.report_id}`)}
       />
+    </div>
+  );
+}
+
+function formatDuration(total: number) {
+  const seconds = Math.max(0, Math.round(total));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} 小时 ${minutes % 60} 分`;
+}
+
+function EtaPanel({
+  eta,
+  elapsed,
+  finished,
+  waiting,
+}: {
+  eta: number | null;
+  elapsed: number;
+  finished: boolean;
+  waiting: boolean;
+}) {
+  const total = eta === null ? null : elapsed + eta;
+  const ratio = total && total > 0 ? Math.min(100, (elapsed / total) * 100) : 0;
+  return (
+    <div className="stage-eta">
+      <p className="stage-eta-label">
+        {finished ? "本次检测" : waiting ? "等待确认" : "预计完成"}
+      </p>
+      <p className="stage-eta-value">
+        {finished ? "已结束" : waiting ? "暂停中" : eta === null ? "估算中" : formatDuration(eta)}
+      </p>
+      {!finished && !waiting && (
+        <div className="stage-eta-bar" aria-hidden="true">
+          <i style={{ width: `${ratio}%` }} />
+        </div>
+      )}
+      <p className="stage-eta-sub">
+        已用 {formatDuration(elapsed)}
+        {!finished && !waiting && eta !== null ? ` · 共约 ${formatDuration(elapsed + eta)}` : ""}
+      </p>
     </div>
   );
 }
