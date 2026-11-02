@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://i2mago@127.0.0.1:5433/i2magogeo"
     redis_url: str = "redis://127.0.0.1:6379/0"
     session_secret: str = "dev-only-change-me"
+    # 数据库连接池。每个进程各持一份，总额要留在 Postgres max_connections 以内。
+    db_pool_size: int = 8
+    db_max_overflow: int = 12
+    # 并行消费的 worker 进程数。每个任务一个进程，吞吐大致线性。
+    worker_count: int = 3
+
     # 管理员邮箱，逗号分隔。启动时把这些账号的 is_admin 置为 true。
     admin_emails: str = ""
 

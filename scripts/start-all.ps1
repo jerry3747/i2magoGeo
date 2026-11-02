@@ -32,12 +32,23 @@ Start-Process -FilePath $python `
     -RedirectStandardError (Join-Path $logDir "api.err.log")
 Write-Host "    已启动，日志 .local\api.out.log"
 
-Write-Host "==> 4/4 启动 Worker 与 Web (3000)"
-Start-Process -FilePath $python `
-    -ArgumentList "-m","app.worker" `
-    -WorkingDirectory (Join-Path $root "apps\api") `
-    -RedirectStandardOutput (Join-Path $logDir "worker.out.log") `
-    -RedirectStandardError (Join-Path $logDir "worker.err.log")
+# worker 进程数从 .env 的 WORKER_COUNT 读，默认 3。每个 worker 同时处理一个任务，
+# 想提高并发就调这个数，但要注意平台 API 的总并发（全局槽位会兜住限额）。
+$workerCount = 3
+$envFile = Join-Path $root ".env"
+if (Test-Path $envFile) {
+    $match = Select-String -Path $envFile -Pattern '^WORKER_COUNT=(\d+)' | Select-Object -First 1
+    if ($match) { $workerCount = [int]$match.Matches[0].Groups[1].Value }
+}
+Write-Host "==> 4/4 启动 $workerCount 个 Worker 与 Web (3000)"
+for ($i = 1; $i -le $workerCount; $i++) {
+    Start-Process -FilePath $python `
+        -ArgumentList "-m","app.worker" `
+        -WorkingDirectory (Join-Path $root "apps\api") `
+        -RedirectStandardOutput (Join-Path $logDir "worker.$i.out.log") `
+        -RedirectStandardError (Join-Path $logDir "worker.$i.err.log")
+    Write-Host "    worker $i 已启动，日志 .local\worker.$i.out.log"
+}
 Start-Process -FilePath "cmd.exe" `
     -ArgumentList "/c","npm run start > `"$logDir\web.out.log`" 2>&1" `
     -WorkingDirectory (Join-Path $root "apps\web")
@@ -47,4 +58,4 @@ Write-Host ""
 Write-Host "API  http://127.0.0.1:8000/docs"
 Write-Host "Web  http://127.0.0.1:3000"
 Write-Host ""
-Write-Host "提示：Worker 必须运行，否则检测会一直停在「排队中」。"
+Write-Host "提示：Worker 必须运行，否则检测会一直停在「排队中」。worker 数量见 .env 的 WORKER_COUNT。"

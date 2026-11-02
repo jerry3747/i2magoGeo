@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import time
 from datetime import timedelta
 from urllib.parse import urlparse
@@ -11,9 +12,10 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Cognition, Mention, Query, QuerySet, Report, Sample, Subject, Task, utcnow
+from app.queue import redis_client
 from app.quota import settle
+from app.services import ratelimit, usage
 from app.services.classify import classify_input, decide_intent
-from app.services import usage
 from app.services.extract import category_hit_in, consolidate_brand_names, extract_mentions_batch
 from app.services.parse_answer import is_refusal
 from app.services.queries import (
@@ -38,6 +40,8 @@ from app.worker.reporting import finish_report
 logger = logging.getLogger("i2mago.worker")
 TERMINAL = {"completed", "partial", "failed", "cancelled"}
 AWAIT_HOURS = 24
+# 任务锁的存活时间。比单任务最长耗时留足余量；进程崩了靠 TTL 自愈。
+TASK_LOCK_TTL = 3600
 
 # 任务状态 → 工作步骤。用于失败时标注真正出错的那一步。
 STATUS_STEP = {
@@ -59,6 +63,27 @@ class StepFailed(Exception):
 
 
 async def run_task(task_id: str, providers=None, llm=None) -> None:
+    """多 worker 并行消费时的入口：先抢任务锁，抢到才处理。
+
+    队列本身是 brpop，同一条消息只会被一个进程取走；但「重试」「恢复」这类操作
+    可能把同一个任务再投一次，那时两个 worker 会同时跑同一单，样本和提及会互相
+    覆盖。锁的 TTL 兜住进程崩溃的情况，不需要额外清理。
+    """
+    client = redis_client()
+    lock_key = f"i2mago:lock:task:{task_id}"
+    if not client.set(lock_key, str(os.getpid()), nx=True, ex=TASK_LOCK_TTL):
+        logger.info("任务 %s 已在其它 worker 处理中，跳过", task_id[:8])
+        return
+    try:
+        await _run_task(task_id, providers, llm)
+    finally:
+        try:
+            client.delete(lock_key)
+        except Exception:
+            logger.warning("释放任务锁失败 %s", task_id[:8], exc_info=True)
+
+
+async def _run_task(task_id: str, providers=None, llm=None) -> None:
     llm = llm or deepseek_json
     providers = providers or default_providers()
     # 让内部模型（认知/出题/抽取/洞察）的消耗也能记到这个任务上。
@@ -124,6 +149,10 @@ async def run_draft(report_id: str) -> None:
 
 
 def expire_confirmations() -> None:
+    """确认超时清理。多 worker 时只有抢到锁的那个执行，避免 N 份重复查询。"""
+    client = redis_client()
+    if not client.set("i2mago:lock:expire", str(os.getpid()), nx=True, ex=60):
+        return
     db = SessionLocal()
     try:
         cutoff = utcnow() - timedelta(hours=AWAIT_HOURS)
@@ -427,7 +456,13 @@ async def step_sampling(task_id: str, providers) -> None:
         started = time.monotonic()
         try:
             # 只把问题交给平台：要不要联网、搜什么词、搜几轮，由它的模型决定。
-            answer = await with_retry(lambda: provider.run(question))
+            # 先占一个全局槽位：多个任务并行时，平台的总并发不能超过它自己的限额。
+            limit = settings.concurrency_for(provider_name)
+            slot = await ratelimit.acquire(provider_name, limit)
+            try:
+                answer = await with_retry(lambda: provider.run(question))
+            finally:
+                ratelimit.release(slot)
             text = (answer.get("text") or "").strip()
             results = answer.get("citations") or []
             queries = answer.get("queries") or []

@@ -10,6 +10,7 @@
 抽完后在整个任务范围内再让模型归并一次。
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -20,6 +21,9 @@ logger = logging.getLogger("i2mago.extract")
 
 # 一批多少条答案。按实测：60 条输出的 JSON 约 4 万字，稳定；120 条就必坏。
 CHUNK_SIZE = 60
+# 同时跑几批。统计是单任务里最慢的一步（3–5 分钟），并行后能压到 1–2 分钟；
+# 但内部模型也是要花钱的，批次并发不宜过高，3 批时的瞬时 token 量已经在可控范围。
+CHUNK_CONCURRENCY = 3
 
 EXTRACT_SYSTEM = """你是答案解析器。只输出 JSON，不要输出任何其他内容。
 
@@ -341,14 +345,21 @@ async def extract_mentions_batch(
     # 输出十几万字，模型基本都会在某个引号上吐坏，白等三四分钟才走二分。
     if len(answers) > CHUNK_SIZE:
         parts = [answers[start : start + CHUNK_SIZE] for start in range(0, len(answers), CHUNK_SIZE)]
-        logger.info("答案 %d 条，按 %d 条一批分 %d 次抽取", len(answers), CHUNK_SIZE, len(parts))
-        output: list[list[dict]] = []
-        for part in parts:
-            chunk = await extract_mentions_batch(llm, part, targets, category, category_aliases)
-            if chunk is None:
-                return None
-            output.extend(chunk)
-        return output
+        logger.info(
+            "答案 %d 条，按 %d 条一批分 %d 批，并发 %d",
+            len(answers), CHUNK_SIZE, len(parts), min(CHUNK_CONCURRENCY, len(parts)),
+        )
+        gate = asyncio.Semaphore(CHUNK_CONCURRENCY)
+
+        async def one(part: list[str]) -> list[list[dict]] | None:
+            async with gate:
+                return await extract_mentions_batch(llm, part, targets, category, category_aliases)
+
+        # gather 保证返回顺序与 parts 一致，所以拼回来仍然和 answers 对齐。
+        chunks = await asyncio.gather(*(one(part) for part in parts))
+        if any(chunk is None for chunk in chunks):
+            return None
+        return [row for chunk in chunks for row in chunk or []]
 
     async def run(part: list[str]) -> list[list[dict]] | None:
         try:
