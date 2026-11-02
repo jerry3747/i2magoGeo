@@ -968,7 +968,7 @@ export default function ReportPage() {
           {n.source.strength}
         </div>
         <div className="rpt-note">
-          <strong>提升机会　</strong>
+          <strong>信源机会　</strong>
           {n.source.opportunity}
         </div>
       </Sect>

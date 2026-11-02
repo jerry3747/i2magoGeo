@@ -280,8 +280,11 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
             if not domain or domain in seen_domain:
                 continue
             seen_domain.add(domain)
-            row = sources.setdefault(domain, {"domain": domain, "count": 0, "target": 0, "competitors": {}})
+            row = sources.setdefault(
+                domain, {"domain": domain, "count": 0, "target": 0, "competitors": {}, "providers": set()}
+            )
             row["count"] += 1
+            row["providers"].add(sample.get("provider") or "")
             if is_target_answer:
                 row["target"] += 1
             for name in names:
@@ -289,12 +292,17 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
     source_rows = []
     for row in sources.values():
         platform, kind = _label(row["domain"])
+        cited_by = sorted(name for name in row["providers"] if name)
         source_rows.append(
             {
                 "domain": row["domain"],
                 "platform": platform,
                 "type": kind,
                 "count": row["count"],
+                # 被几个平台引用过。一个平台只引到一两次，说明该信源在检索链路里
+                # 只是偶发可达，和「内容缺失、值得补」是两件事。
+                "platform_count": len(cited_by),
+                "providers": cited_by,
                 "target": row["target"],
                 "target_ratio": _pct(row["target"], row["count"]),
                 "competitors": [
@@ -345,7 +353,21 @@ def compute(samples: list[dict], questions: list[dict]) -> dict:
         "top_competitors": top_competitors,
         "_llm_input": {
             # 打标范围给到前 60 个域名，覆盖绝大多数引用；剩下的长尾归到「其他站点」。
-            "domains": [{"domain": row["domain"], "count": row["count"]} for row in source_rows[:60]],
+            # platform_count 是判断信源可达性的关键：只有 1 个平台引到一两次，
+            # 和「多个平台反复引用」是两种完全不同的东西。
+            # target / target_ratio / competitor_max 用来判断「这个信源抓得到、但里面
+            # 没有我们」——那才是真正能争取的缺口；只给 count 会把「抓不到」误判成缺口。
+            "domains": [
+                {
+                    "domain": row["domain"],
+                    "count": row["count"],
+                    "platform_count": row["platform_count"],
+                    "target": row["target"],
+                    "target_ratio": row["target_ratio"],
+                    "competitor_max": max([item["count"] for item in row["competitors"]] or [0]),
+                }
+                for row in source_rows[:60]
+            ],
             "competitors": top_competitors,
         },
     }
