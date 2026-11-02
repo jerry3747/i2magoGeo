@@ -168,11 +168,20 @@ def verify_email(body: TokenBody, request: Request):
     ip = client_ip(request)
     try:
         row = db.query(EmailToken).filter(EmailToken.token_hash == sha256_text(body.token or "")).first()
-        invalid = not row or row.used_at is not None or row.expires_at < utcnow()
-        if invalid:
-            log_event(db, user_id=row.user_id if row else None, ip=ip, signal_hash="", action="verify", outcome="reject", reason_code="token")
+        # 分清三种失败：链接是假的、用过了、过期了。用户点开邮件看到的原因要能对上，
+        # 否则「无效或已过期」会让人反复重试同一个已经成功的链接。
+        if not row:
+            log_event(db, user_id=None, ip=ip, signal_hash="", action="verify", outcome="reject", reason_code="token")
             db.commit()
-            raise ApiError(400, "token_invalid", "链接无效或已过期")
+            raise ApiError(400, "token_invalid", "链接无效，请从最新一封邮件重新打开")
+        if row.used_at is not None:
+            log_event(db, user_id=row.user_id, ip=ip, signal_hash="", action="verify", outcome="reject", reason_code="used")
+            db.commit()
+            raise ApiError(400, "token_used", "这个链接已经用过了，邮箱已验证，可以直接登录")
+        if row.expires_at < utcnow():
+            log_event(db, user_id=row.user_id, ip=ip, signal_hash="", action="verify", outcome="reject", reason_code="expired")
+            db.commit()
+            raise ApiError(400, "token_expired", "链接已过期，请回到注册页重新发送验证信")
         user = db.get(User, row.user_id)
         row.used_at = utcnow()
         if user:
