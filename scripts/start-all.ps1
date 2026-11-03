@@ -1,4 +1,4 @@
-# 启动 i2magoGeo 本地开发所需的三个进程
+﻿# 启动 i2magoGeo 本地开发所需的三个进程
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/start-all.ps1
 # 关掉窗口即停止。每个进程各开一个新窗口，便于单独看日志。
 
