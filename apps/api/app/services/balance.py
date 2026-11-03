@@ -115,13 +115,14 @@ def _doubao() -> dict:
         result = BILLINGApi(ApiClient(config)).query_balance_acct(QueryBalanceAcctRequest())
     except Exception as exc:
         return _fail(f"查询失败：{type(exc).__name__}：{str(exc)[:100]}")
+    # SDK 的属性是 snake_case（available_balance），文档里的 PascalCase 是 HTTP 字段名。
     return _ok(
-        float(result.AvailableBalance or 0),
+        float(result.available_balance or 0),
         "CNY",
-        cash=float(result.CashBalance or 0),
-        credit_limit=float(result.CreditLimit or 0),
-        frozen=float(result.FreezeAmount or 0),
-        arrears=float(result.ArrearsBalance or 0),
+        cash=float(result.cash_balance or 0),
+        credit_limit=float(result.credit_limit or 0),
+        frozen=float(result.freeze_amount or 0),
+        arrears=float(result.arrears_balance or 0),
     )
 
 
