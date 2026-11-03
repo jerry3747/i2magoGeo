@@ -10,7 +10,6 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
-import httpx
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from sqlalchemy import desc, func, or_, select, text
@@ -37,6 +36,7 @@ from app.models import (
 from app.queue import QUEUE_KEY, allow_fixed_window, redis_client
 from app.risk import client_ip, log_event
 from app.services import apm
+from app.services.balance import query_all
 from app.services.usage import recent_events
 from app.quota import day_start, remaining
 
@@ -650,31 +650,6 @@ def report_detail(report_id: str, request: Request):
 # ---------------------------------------------------------------- 余额
 
 
-def _deepseek_balance() -> dict:
-    settings = get_settings()
-    if not settings.deepseek_api_key:
-        return {"source": "api", "ok": False, "message": "未配置 DeepSeek 密钥"}
-    try:
-        response = httpx.get(
-            "https://api.deepseek.com/user/balance",
-            headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
-            timeout=10,
-        )
-        payload = response.json()
-    except Exception as exc:  # 网络错误不该让整页挂掉
-        return {"source": "api", "ok": False, "message": f"查询失败：{type(exc).__name__}"}
-    infos = payload.get("balance_infos") or []
-    total = sum(float(item.get("total_balance") or 0) for item in infos)
-    currency = infos[0].get("currency") if infos else "CNY"
-    return {
-        "source": "api",
-        "ok": bool(payload.get("is_available")),
-        "balance": round(total, 4),
-        "currency": currency,
-        "message": "" if payload.get("is_available") else "账户不可用或余额不足",
-    }
-
-
 def _derived_balance(db, provider: str) -> dict:
     snapshot = (
         db.query(ProviderLedger)
@@ -695,17 +670,19 @@ def _derived_balance(db, provider: str) -> dict:
         usage_query = usage_query.filter(UsageEvent.created_at >= since)
     topup = float(ledger_query.scalar() or 0)
     consumed = float(usage_query.scalar() or 0)
-    base = float(snapshot.amount or 0) if snapshot else 0.0
-    return {
+    result = {
         "source": "derived",
         "ok": bool(snapshot),
-        "balance": round(base + topup - consumed, 4),
         "currency": snapshot.currency if snapshot else "CNY",
         "snapshot_at": _iso(since),
         "topup_since": round(topup, 4),
         "consumed_since": round(consumed, 4),
         "message": "" if snapshot else "还没有余额快照，先录一条当前余额",
     }
+    if snapshot:
+        # 没有快照就别给数字：页面会把 0.00 当成「余额为零」，比显示「—」更容易误读。
+        result["balance"] = round(float(snapshot.amount or 0) + topup - consumed, 4)
+    return result
 
 
 @router.get("/balances")
@@ -713,12 +690,20 @@ def balances(request: Request):
     db = SessionLocal()
     try:
         _guard(request, db)
+        providers = [name for name in PLATFORMS if name != "internal"]
+        live = query_all(providers)
         items = []
-        for provider in PLATFORMS:
-            if provider == "internal":
+        for provider in providers:
+            data = live.get(provider) or {}
+            if data.get("ok"):
+                items.append({"provider": provider, **data})
                 continue
-            data = _deepseek_balance() if provider == "deepseek" else _derived_balance(db, provider)
-            items.append({"provider": provider, **data})
+            # 查不到就退回快照推算，但把「为什么查不到」带出来：
+            # 页面要能区分「实时值」和「估算值」，不能混着显示。
+            derived = _derived_balance(db, provider)
+            derived["source"] = "derived"
+            derived["live_error"] = data.get("message") or "实时查询不可用"
+            items.append({"provider": provider, **derived})
         records = (
             db.query(ProviderLedger).order_by(desc(ProviderLedger.occurred_at)).limit(30).all()
         )

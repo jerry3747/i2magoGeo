@@ -68,6 +68,21 @@ class Settings(BaseSettings):
         "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
     )
 
+    # ---------------------------------------------------------------- 余额查询
+    # 后台要显示各平台账户余额，全部走官方接口实时查。推理用的 API Key 和查余额
+    # 用的凭证不是一回事，缺了就在页面上标「未配置」，不要用快照糊过去。
+    # DeepSeek 和 Kimi 用现有的推理 Key 就能查。
+    # 火山引擎（豆包）走 AK/SK 签名，方舟的推理 Key 查不了账单。
+    volc_access_key: str = ""
+    volc_secret_key: str = ""
+    volc_region: str = "cn-beijing"
+    # 腾讯云（元宝）同样是 SecretId/SecretKey。
+    tencent_secret_id: str = ""
+    tencent_secret_key: str = ""
+    # 千问只有 CLI 能查余额，且必须先用 qianwen auth login 做管理登录
+    # （不支持 API Key）。这里填 CLI 可执行文件路径或命令名。
+    qianwen_cli: str = "qianwen"
+
     captcha_verify_url: str = ""
     captcha_secret: str = ""
 

@@ -12,6 +12,8 @@ type Balance = {
   balance?: number;
   currency?: string;
   message?: string;
+  /** 实时查询失败的原因。有值说明这张卡显示的是快照推算，不是实时值。 */
+  live_error?: string;
   snapshot_at?: string;
   topup_since?: number;
   consumed_since?: number;
@@ -91,15 +93,31 @@ export default function AdminBalances() {
                     {item.balance === undefined ? "—" : `${item.currency === "USD" ? "$" : "¥"}${item.balance.toFixed(2)}`}
                   </b>
                   <span>{PLATFORM[item.provider] || item.provider}</span>
-                  <em className="frac">
-                    {item.source === "api" ? "实时查询" : item.ok ? `快照推算 · ${time(item.snapshot_at)}` : "待录入"}
+                  <em className="frac" title={item.live_error || undefined}>
+                    {item.source === "api"
+                      ? "实时查询"
+                      : item.ok
+                      ? `快照推算 · ${time(item.snapshot_at)}`
+                      : "待录入"}
                   </em>
                 </div>
               ))}
             </div>
+            {/* 查不到实时值就得说清楚为什么，不然「快照推算」四个字让人以为只是数据旧。 */}
+            {data.items.some((item) => item.live_error) && (
+              <ul className="muted" style={{ fontSize: 11.5, marginTop: 12, paddingLeft: 18 }}>
+                {data.items
+                  .filter((item) => item.live_error)
+                  .map((item) => (
+                    <li key={item.provider}>
+                      {PLATFORM[item.provider] || item.provider}：{item.live_error}
+                    </li>
+                  ))}
+              </ul>
+            )}
             <p className="muted" style={{ fontSize: 11.5, marginTop: 12 }}>
-              只有 DeepSeek 提供余额接口。其余平台靠「最近一次余额快照 + 之后的充值 − 之后的消耗」推算，
-              搜索接口未计价的部分不计入消耗，因此是估算值。
+              余额全部走各平台官方接口实时查询，缓存 60 秒。查不到的会退回「最近一次余额快照 +
+              之后的充值 − 之后的消耗」估算，搜索接口未计价的部分不计入消耗，因此只能当参考。
             </p>
           </section>
 
