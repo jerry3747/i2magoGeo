@@ -194,8 +194,18 @@ def _qianwen() -> dict:
     except Exception as exc:
         return _fail(f"CLI 调用失败：{type(exc).__name__}")
     if out.returncode != 0:
-        tail = [line for line in (out.stderr or "").strip().splitlines() if line.strip()]
-        return _fail("CLI 返回错误：" + (tail[-1][:110] if tail else f"退出码 {out.returncode}"))
+        # CLI 出错时把 JSON 错误体解析出来。原来只取 stderr 最后一行，拿到的是
+        # 一个孤零零的「}」，等于没说。
+        raw = (out.stdout or "").strip() or (out.stderr or "").strip()
+        try:
+            error = (json.loads(raw) or {}).get("error") or {}
+        except ValueError:
+            error = {}
+        code = str(error.get("code") or "")
+        message = str(error.get("message") or "").strip()
+        if code == "AUTH_REQUIRED":
+            return _fail("CLI 未登录：需在普通终端执行 qianwen auth login")
+        return _fail(message or code or f"CLI 退出码 {out.returncode}")
     try:
         payload = json.loads(out.stdout)
     except ValueError:
