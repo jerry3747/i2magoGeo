@@ -15,6 +15,7 @@
 """
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -152,25 +153,52 @@ def _yuanbao() -> dict:
     )
 
 
-def _find_amount(node, depth: int = 0):
-    """在 CLI 的 JSON 里找余额字段。字段名官方文档没写，只能按名字找。"""
+# CLI 的金额行形如：Available Amount  ¥12.4 CNY
+_TEXT_AMOUNT = re.compile(r"[¥￥]\s*([\d,]+(?:\.\d+)?)")
+# JSON 里最可能出现的余额字段名，先精确匹配再模糊找。
+_EXACT_KEYS = ("available_amount", "availableamount", "available_balance", "balance")
+
+
+def _find_balance(node, depth: int = 0):
+    """在 CLI 的 JSON 里找余额。字段名官方文档没写，按名字从小到大试。"""
     if depth > 4:
         return None
     if isinstance(node, dict):
         for key, value in node.items():
+            if isinstance(value, (int, float)) and key.lower() in _EXACT_KEYS:
+                return float(value)
+        for key, value in node.items():
             name = key.lower()
-            if isinstance(value, (int, float)) and "balance" in name and "total" not in name:
+            if isinstance(value, (int, float)) and "total" not in name and (
+                "balance" in name or "available" in name
+            ):
                 return float(value)
         for value in node.values():
-            found = _find_amount(value, depth + 1)
+            found = _find_balance(value, depth + 1)
             if found is not None:
                 return found
     if isinstance(node, list):
         for item in node:
-            found = _find_amount(item, depth + 1)
+            found = _find_balance(item, depth + 1)
             if found is not None:
                 return found
     return None
+
+
+def _parse_text_balance(text: str):
+    """CLI 不按 JSON 输出时的兜底：从表格里认「Available Amount  ¥12.4 CNY」。"""
+    for line in text.splitlines():
+        low = line.lower()
+        if "available" in low and "amount" in low:
+            match = _TEXT_AMOUNT.search(line)
+            if match:
+                return float(match.group(1).replace(",", ""))
+            # 货币符号可能被终端编码吃掉（¥ 在 GBK 下是双字节），退一步取该行数字。
+            digits = re.findall(r"\d[\d,]*(?:\.\d+)?", line)
+            if digits:
+                return float(digits[-1].replace(",", ""))
+    match = _TEXT_AMOUNT.search(text)
+    return float(match.group(1).replace(",", "")) if match else None
 
 
 def _qianwen() -> dict:
@@ -206,14 +234,21 @@ def _qianwen() -> dict:
         if code == "AUTH_REQUIRED":
             return _fail("CLI 未登录：需在普通终端执行 qianwen auth login")
         return _fail(message or code or f"CLI 退出码 {out.returncode}")
+    # CLI 在部分子命令上会忽略 --format json，直接吐表格。两条路都走一遍：
+    # 能当 JSON 解就按 JSON 找字段，解不出来就按表格文字认金额。
+    raw = (out.stdout or "").strip()
+    amount = None
     try:
-        payload = json.loads(out.stdout)
+        amount = _find_balance(json.loads(raw))
     except ValueError:
-        return _fail("CLI 输出不是 JSON")
-    amount = _find_amount(payload)
+        pass
     if amount is None:
-        return _fail("没在 CLI 输出里找到余额字段，需要按实际结构补解析")
-    return _ok(amount, "CNY", raw=payload)
+        amount = _parse_text_balance(raw)
+    if amount is None:
+        # 失败时把输出片段带出来，下次对着实际格式补解析。
+        snippet = " ".join(raw.split())[:90] or "（无输出）"
+        return _fail(f"没能从 CLI 输出里解析出余额，输出片段：{snippet}")
+    return _ok(amount, "CNY", raw=raw[:400])
 
 
 QUERIES = {
