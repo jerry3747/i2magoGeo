@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     # （不支持 API Key）。这里填 CLI 可执行文件路径或命令名。
     qianwen_cli: str = "qianwen"
 
+    # 导出 PDF 时无头浏览器从哪里渲染报告页。走本机回环：服务就在这台机器上，
+    # 用 APP_ORIGIN 里的局域网 IP 反而依赖网卡和防火墙。
+    export_render_origin: str = "http://127.0.0.1:3000"
+
     captcha_verify_url: str = ""
     captcha_secret: str = ""
 

@@ -1,19 +1,21 @@
 """历史报告、详情和再测。"""
 
 import uuid
+from urllib.parse import quote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import SessionLocal
-from app.deps import read_user
+from app.deps import COOKIE, read_user
 from app.errors import ApiError
 from app.models import Cognition, Draft, Mention, Query, QuerySet, Report, Sample, Subject, Task
 from app.queue import enqueue
 from app.quota import freeze, settle
 from app.risk import client_ip, log_event, rate_ok
 from app.services.eta import remaining_range
+from app.services.report_export import safe_name, to_markdown, to_pdf
 
 router = APIRouter(prefix="/api/reports")
 
@@ -174,6 +176,81 @@ def detail(report_id: str, request: Request):
         }
     finally:
         db.close()
+
+
+@router.get("/{report_id}/export.md")
+def export_markdown(report_id: str, request: Request):
+    db = SessionLocal()
+    try:
+        user = read_user(request, db)
+        report = db.get(Report, _parse(report_id))
+        if not report:
+            raise ApiError(404, "not_found", "报告不存在")
+        task = _task(db, user.id, report.task_id)
+        payload = _export_payload(db, report, task)
+        body = to_markdown(payload)
+        name = safe_name(payload)
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": _disposition(f"{name}-GEO诊断报告.md")},
+        )
+    finally:
+        db.close()
+
+
+@router.get("/{report_id}/export.pdf")
+def export_pdf(report_id: str, request: Request):
+    db = SessionLocal()
+    try:
+        user = read_user(request, db)
+        report = db.get(Report, _parse(report_id))
+        if not report:
+            raise ApiError(404, "not_found", "报告不存在")
+        task = _task(db, user.id, report.task_id)
+        cookie = request.cookies.get(COOKIE)
+        if not cookie:
+            raise ApiError(401, "unauthorized", "请先登录")
+        try:
+            content = to_pdf(str(report.id), cookie)
+        except RuntimeError as exc:
+            raise ApiError(503, "no_browser", "服务端没有可用的浏览器，无法生成 PDF") from exc
+        except Exception as exc:  # 渲染超时、页面 500 之类，别让整页挂掉
+            raise ApiError(500, "pdf_failed", f"PDF 生成失败：{type(exc).__name__}") from exc
+        name = safe_name(_export_payload(db, report, task))
+        return Response(
+            content=content,
+            media_type="application/pdf",
+            headers={"Content-Disposition": _disposition(f"{name}-GEO诊断报告.pdf")},
+        )
+    finally:
+        db.close()
+
+
+def _export_payload(db: Session, report: Report, task: Task) -> dict:
+    subject = db.get(Subject, task.subject_id)
+    queries = []
+    if task.query_set_id:
+        rows = (
+            db.query(Query)
+            .filter(Query.query_set_id == task.query_set_id)
+            .order_by(Query.position)
+            .all()
+        )
+        queries = [{"text": row.text, "cluster": row.cluster} for row in rows]
+    return {
+        "id": str(report.id),
+        "display_name": subject.display_name if subject else "",
+        "detected_type": subject.detected_type if subject else "",
+        "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+        "summary": report.summary,
+        "queries": queries,
+    }
+
+
+def _disposition(filename: str) -> str:
+    """中文文件名要用 RFC 5987 的 filename*，直接塞 filename 会乱码。"""
+    return f"attachment; filename=\"report\"; filename*=UTF-8''{quote(filename)}"
 
 
 @router.post("/{report_id}/retests")

@@ -368,6 +368,8 @@ export default function ReportPage() {
   const params = useParams<{ id: string }>();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
+  const [exporting, setExporting] = useState<"" | "pdf" | "md">("");
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     api<Report>(`/api/reports/${params.id}`)
@@ -381,6 +383,44 @@ export default function ReportPage() {
   const v2 = report.summary.v2;
   const name = report.summary.target?.name || report.display_name || report.input_text;
   const kind = report.detected_type === "brand" ? "品牌" : "品类";
+
+  /**
+   * 服务端生成好文件再下载，不再走 window.print()。
+   * 打印预览里还要用户自己选「另存为 PDF」，而且页眉页脚是浏览器的。
+   */
+  async function download(format: "pdf" | "md") {
+    if (exporting) return;
+    setExporting(format);
+    setExportError("");
+    try {
+      const response = await fetch(`/api/reports/${params.id}/export.${format}`, {
+        credentials: "include",
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        let message = "导出失败，请稍后重试";
+        try {
+          message = JSON.parse(text)?.error?.message || message;
+        } catch {
+          /* 非 JSON 响应就用默认提示 */
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${name}-GEO诊断报告.${format}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "导出失败");
+    } finally {
+      setExporting("");
+    }
+  }
 
   if (!v2) {
     return (
@@ -479,9 +519,17 @@ export default function ReportPage() {
 
   return (
     <div className="rpt">
-      <div className="row no-print" style={{ justifyContent: "flex-end", marginBottom: 4 }}>
-        <button className="ghost sm" onClick={() => window.print()}>
-          下载 PDF
+      <div className="row no-print" style={{ justifyContent: "flex-end", marginBottom: 4, gap: 8 }}>
+        {exportError && (
+          <span className="hint" style={{ marginRight: "auto", marginBottom: 0 }}>
+            {exportError}
+          </span>
+        )}
+        <button className="ghost sm" disabled={!!exporting} onClick={() => download("pdf")}>
+          {exporting === "pdf" ? "正在生成…" : "下载 PDF"}
+        </button>
+        <button className="ghost sm" disabled={!!exporting} onClick={() => download("md")}>
+          {exporting === "md" ? "正在生成…" : "下载 Markdown"}
         </button>
       </div>
 
