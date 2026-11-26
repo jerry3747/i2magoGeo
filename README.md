@@ -1,16 +1,111 @@
-# i2magoGeo
+# i2magoGeo · GEO（生成式引擎优化）诊断台
 
-面向品牌市场与 GEO（Generative Engine Optimization，生成式引擎优化）顾问的诊断台。用户提交官网链接或品类名称后，系统用一套固定的无品牌问题，在多个大模型平台上采样「搜索结果 + 模型答案」，统计品牌被提及和被推荐的比例，并给出可执行的 GEO 优化建议。完成一轮内容优化后，沿用同一套问题再采样，输出前后对比。
+**查清楚你的品牌在 AI 回答里到底排第几，然后把它改好，再测一遍。**
+
+输入品牌名、品类名或官网链接，系统用一套**不带品牌名**的固定问题，在 DeepSeek、豆包、元宝、千问、Kimi 上采样「联网搜索 + 模型答案」，算出品牌被提及、被推荐的比例和位次，给出可执行的优化建议。改完内容后，用**同一套问题**复测，输出前后对比。
+
+MIT 开源，可自部署。适合品牌市场、GEO / AEO / LLMO 顾问，以及想研究 AI 搜索行为的开发者。
+
+![首页](docs/assets/home.png)
+
+---
+
+## 这个项目解决什么问题
+
+AI 搜索正在取代一部分搜索框。用户在 DeepSeek、豆包、元宝里问「军训用什么湿巾」「轻便钛杯推荐」，AI 会直接给一个品牌清单。**你的品牌在不在清单里、排第几、被怎么描述，目前没有人能准确回答你。**
+
+- **传统 SEO 工具测不到。** 它们统计的是链接排名，而生成式引擎给的是整合后的答案，没有"第 10 名"这种位置。
+- **手工问 AI 不可复现。** 你今天问一遍、明天再问一遍，问题措辞变了、平台换版本了，数字就没法比。
+- **优化了不知道有没有用。** 发了一批内容，AI 到底更愿意提你了吗？没有基线就没有答案。
+
+这个项目把这三件事变成可测量、可对比的流程。
+
+## 和常见做法的区别
+
+| | 手工问 AI | SEO 工具 | 通用 AI 爬虫 | i2magoGeo |
+| --- | --- | --- | --- | --- |
+| 覆盖多平台 | 人肉切平台 | 不适用 | 覆盖有限 | 五家官方接口 |
+| 问题集可复现 | 每次重新想问法 | — | 不固定 | 写库冻结，复测原样再问 |
+| 答案可追溯 | 靠截图 | — | 只存结论 | 原文、引用链接、检索词全留档 |
+| 前后对比 | 只能凭印象 | — | 无基线 | 基线 / 再测逐项对比 |
+| 并发跑量 | 不可能 | 可以 | 一般 | 任务级并发 + 平台全局槽位 |
 
 ## 核心能力
 
-- **品牌诊断 / 品类诊断**：输入官网链接走品牌检测，输入品类名称走品类检测。
-- **多平台采样**：覆盖 DeepSeek、Kimi、豆包、元宝、千问五家官方接口，可按需启用。
+- **品牌诊断 / 品类诊断**：输入官网链接走品牌检测，输入品类或 SKU 走品类检测，自动判定检测对象并推导品类边界。
+- **多平台采样**：DeepSeek、Kimi、豆包、元宝、千问五家官方接口，可按需启用；每个平台可单独开关。
+- **还原真实检索行为**：把平台搜索接口包成 `web_search` 工具交给模型，由模型自己决定搜什么词、搜几轮，而不是写死检索流程。
 - **可复现的对比**：再测冻结基线的问题集，保证前后口径一致。
-- **搜索引擎与生成分开留档**：除千问、元宝（搜索内置于模型调用）外，每个平台先取官方搜索结果，再交给官方对话接口生成答案，答案必须带可核验信源。
-- **异步工作流**：意图识别 → 认知建立 → 问题设计 → 多平台采样 → 统计 → 成报，任务状态机驱动，单平台失败不使整单失败。
-- **内容草稿**：从报告缺口起草，仅供人工编辑和导出，不自动发布。
+- **搜索引擎与生成分开留档**：除千问、元宝（搜索内置于模型调用）外，先取官方搜索结果，再交给对话接口生成答案，答案必须带可核验信源。
+- **异步工作流**：意图识别 → 认知建立 → 问题设计 → 多平台采样 → 打标统计 → 成报，任务状态机驱动，单平台失败不使整单失败。
+- **报告导出**：七章完整报告，可下载 PDF 与 Markdown。
+- **内容草稿**：从报告缺口起草选题与渠道，仅导出供人工编辑，不自动发布。
 - **风控与配额**：邮箱注册验证、人机验证、指纹风险分、频率限制、每日检测配额。
+
+## 适用关键词
+
+生成式引擎优化（GEO）、AI 搜索优化、AEO（Answer Engine Optimization）、LLMO（Large Language Model Optimization）、AI SEO、品牌可见度监测、AI 推荐位追踪、大模型答案监测、DeepSeek 品牌排名、豆包品牌提及、Kimi 引用分析、腾讯元宝搜索、通义千问联网搜索。
+
+## 快速开始
+
+### 环境要求
+
+- Python 3.10+
+- Node.js 18+
+- PostgreSQL 17（本地实例使用端口 `5433`，数据库 `i2magogeo`，用户 `i2mago`）
+- Redis（端口 `6379`）
+
+### 1. 安装依赖
+
+```bash
+python -m pip install -r apps/api/requirements.txt
+cd apps/web && npm install && cd ../..
+```
+
+### 2. 准备数据库
+
+```sql
+CREATE USER i2mago WITH PASSWORD '请自行设置';
+CREATE DATABASE i2magogeo OWNER i2mago;
+```
+
+表结构由服务启动时自动创建和迁移，无需手动建表。
+
+### 3. 配置环境变量
+
+```bash
+cp .env.example .env
+```
+
+至少配置：`DATABASE_URL`、`REDIS_URL`、`SESSION_SECRET`、`APP_ORIGIN`，以及你打算启用的平台密钥（见 `.env.example` 注释）。**不要提交 `.env`。**
+
+### 4. 启动服务
+
+Windows 一键启动（自动检查 Postgres / Redis，并拉起 API、Worker、Web）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-all.ps1
+```
+
+或分别启动：
+
+```bash
+# API
+cd apps/api && python -m uvicorn app.main:app --host 127.0.0.1 --port 8100
+# Worker
+cd apps/api && python -m app.worker
+# Web
+cd apps/web && npm run start
+```
+
+启动后：
+
+- Web：http://127.0.0.1:3000
+- API 文档：http://127.0.0.1:8100/docs
+
+> Worker 必须运行，否则检测任务会一直停在「排队中」。并发配置见 `.env` 的 `MAX_CONCURRENT_TASKS` 与 `WORKER_COUNT`。
+>
+> 这里用 8100 而不是默认的 8000：Windows 上 8000 常被 Hyper-V / WSL 的 winnat 划进保留段，绑定会报 `WinError 10013`。要改端口得同时改 `scripts/start-all.ps1` 和 `apps/web/next.config.js`，并且重新 `npm run build`——代理目标会被写进构建产物。
 
 ## 技术栈
 
@@ -38,77 +133,33 @@ scripts/         一键启动脚本
 .env.example     全部配置变量名示例（值为空）
 ```
 
-## 快速开始
+## 常见问题
 
-### 环境要求
+**GEO 和 SEO 有什么区别？**
+SEO 优化的是「网页在搜索结果里排第几」，GEO 优化的是「品牌在 AI 生成的答案里被不被提、排第几、被怎么描述」。前者面对链接列表，后者面对模型整合后的一段话；内容布局、覆盖的信源、表达方式都不是同一套。
 
-- Python 3.10+
-- Node.js 18+
-- PostgreSQL 17（本项目本地实例使用端口 `5433`，数据库 `i2magogeo`，用户 `i2mago`）
-- Redis（端口 `6379`）
+**为什么问题里不能出现品牌名？**
+真实用户搜的是场景，不是品牌名。他们问「军训用什么湿巾」，不会问「维达冰感湿巾好不好」。带品牌名去问，AI 当然会提你，但测出来的不是真实场景。
 
-### 1. 安装依赖
+**支持哪些 AI 平台？**
+DeepSeek、Kimi、豆包（火山方舟）、元宝（腾讯）、千问（阿里）。每个平台可独立开关，关掉的平台不发请求，也不计入「样本不足」判定。
 
-```bash
-# Python 依赖
-python -m pip install -r apps/api/requirements.txt
+**需要付费 API 吗？**
+需要。五个平台都走官方接口，按 token 和搜索次数计费。一个品类 15 个问题、60 条样本跑一轮，成本量级是几元。
 
-# 前端依赖
-cd apps/web && npm install && cd ../..
-```
+**能只测一个平台吗？**
+可以，在 `.env` 的 `ENABLED_PLATFORMS` 里只留需要的平台即可。
 
-### 2. 准备数据库
-
-创建数据库与用户（示例）：
-
-```sql
-CREATE USER i2mago WITH PASSWORD '请自行设置';
-CREATE DATABASE i2magogeo OWNER i2mago;
-```
-
-表结构由服务启动时自动创建和迁移，无需手动建表。
-
-### 3. 配置环境变量
-
-复制模板并填写：
-
-```bash
-cp .env.example .env
-```
-
-必须配置：`DATABASE_URL`、`REDIS_URL`、`SESSION_SECRET`、`APP_ORIGIN`，以及你打算启用的平台密钥（见 `.env.example` 注释）。**不要提交 `.env`。**
-
-### 4. 启动服务
-
-Windows（使用仓库自带脚本，自动拉起 Postgres / Redis 检查 / API / Worker / Web）：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start-all.ps1
-```
-
-或分别启动：
-
-```bash
-# API
-cd apps/api && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-# Worker
-cd apps/api && python -m app.worker
-# Web
-cd apps/web && npm run start
-```
-
-启动后：
-
-- Web：http://127.0.0.1:3000
-- API 文档：http://127.0.0.1:8000/docs
-
-> Worker 必须运行，否则检测任务会一直停在「排队中」。并发配置见 `.env` 的 `MAX_CONCURRENT_TASKS` 与 `WORKER_COUNT`。
+**数据会被上传到第三方吗？**
+不会。原始回答、引用链接、检索词全部存在你自己的 Postgres 里，没有外部上报。
 
 ## 测试
 
 ```bash
 cd apps/api && python -m pytest
 ```
+
+> 注意：测试会创建真实用户与检测任务。如果你配置了平台密钥，测试可能真实调用平台接口产生费用，建议在独立数据库副本上运行。
 
 ## 安全
 
@@ -118,6 +169,31 @@ cd apps/api && python -m pytest
 
 如发现敏感信息误入仓库，请立即通过 GitHub Secret Scanning 报告并轮换对应凭证。
 
+## 贡献
+
+欢迎提 issue 和 PR。特别希望有人帮忙补：更多平台的采样适配、报告指标的行业基准数据、非中文市场的 GEO 场景。
+
 ## 许可
 
-见 [LICENSE](LICENSE)（MIT）。
+[MIT](LICENSE)
+
+---
+
+## English
+
+**i2magoGeo** is an open-source Generative Engine Optimization (GEO) diagnostic toolkit built for the Chinese AI search ecosystem.
+
+Give it a brand name, a product category, or a website URL. It generates a fixed set of **brand-free questions**, asks them across DeepSeek, Doubao, Yuanbao, Qwen and Kimi through their official APIs, and measures how often the brand is mentioned, recommended, and at which position. Raw answers, citations and the model's own search queries are archived, so every metric stays traceable.
+
+Run the same frozen question set again after publishing content, and the tool produces a clean before/after comparison.
+
+Points that matter to engineers:
+
+- **Search is exposed as a tool, not hardcoded.** Each platform's official search API is wrapped as a `web_search` function-calling tool; the model decides what to search and how many rounds, which mirrors real product behavior instead of replaying a fixed script.
+- **No browser automation.** Headless scraping breaks on DOM changes, runs 30–60s per answer, and cannot scale — a commercial GEO service needs dozens of concurrent runs, so everything goes through official APIs.
+- **Concurrency is per task, not per process.** One worker process runs multiple tasks with independent event loops; per-platform concurrency is gated by Redis slots (`SET NX EX` with TTL) so limits hold across processes.
+- **Frozen question sets.** Reproducibility is the entire point of a before/after comparison, so questions are immutable once written.
+
+Stack: FastAPI · Next.js 15 · PostgreSQL 17 · Redis. MIT licensed.
+
+Keywords: generative engine optimization, GEO, AEO, LLMO, AI search visibility, brand monitoring in LLM answers, DeepSeek, Doubao, Kimi, Qwen, Yuanbao.
