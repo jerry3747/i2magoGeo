@@ -1,10 +1,10 @@
 # i2magoGeo · GEO（生成式引擎优化）诊断台
 
-**查清楚你的品牌在 AI 回答里到底排第几，然后把它改好，再测一遍。**
+一个自部署的 GEO 诊断工具，用于量化品牌在 AI 搜索答案中的可见度。
 
-输入品牌名、品类名或官网链接，系统用一套**不带品牌名**的固定问题，在 DeepSeek、豆包、元宝、千问、Kimi 上采样「联网搜索 + 模型答案」，算出品牌被提及、被推荐的比例和位次，给出可执行的优化建议。改完内容后，用**同一套问题**复测，输出前后对比。
+输入品牌名、品类名或官网链接，生成一组不含品牌名的固定问题，在 DeepSeek、豆包、元宝、千问、Kimi 上采样「联网搜索 + 模型答案」，统计品牌的提及率、推荐位次与信源分布，并给出优化建议。内容发布后以同一套问题复测，输出前后对比。
 
-MIT 开源，可自部署。适合品牌市场、GEO / AEO / LLMO 顾问，以及想研究 AI 搜索行为的开发者。
+MIT 开源，面向品牌市场团队、GEO / AEO / LLMO 顾问，以及研究 AI 搜索行为的开发者。
 
 ![首页](docs/assets/home.png)
 
@@ -12,23 +12,23 @@ MIT 开源，可自部署。适合品牌市场、GEO / AEO / LLMO 顾问，以�
 
 ## 这个项目解决什么问题
 
-AI 搜索正在取代一部分搜索框。用户在 DeepSeek、豆包、元宝里问「军训用什么湿巾」「轻便钛杯推荐」，AI 会直接给一个品牌清单。**你的品牌在不在清单里、排第几、被怎么描述，目前没有人能准确回答你。**
+AI 搜索正在取代一部分搜索框。用户在 DeepSeek、豆包、元宝里问「军训用什么湿巾」「轻便钛杯推荐」，AI 直接给出品牌清单。品牌方关心的是三件事：是否出现在清单里、排在什么位置、被如何描述。这些目前缺少可靠的测量手段。
 
-- **传统 SEO 工具测不到。** 它们统计的是链接排名，而生成式引擎给的是整合后的答案，没有"第 10 名"这种位置。
-- **手工问 AI 不可复现。** 你今天问一遍、明天再问一遍，问题措辞变了、平台换版本了，数字就没法比。
-- **优化了不知道有没有用。** 发了一批内容，AI 到底更愿意提你了吗？没有基线就没有答案。
+- **传统 SEO 工具无法覆盖。** 它们统计的是链接排名，而生成式引擎输出的是整合后的答案，不存在「第 10 名」这样的位置。
+- **人工提问无法复现。** 提问措辞、平台版本、采样时间都会影响结果，两次检测之间缺少可比性。
+- **优化效果难以归因。** 内容发布后没有基线，无法判断 AI 的引用变化是否由内容引起。
 
-这个项目把这三件事变成可测量、可对比的流程。
+本项目把上述问题转化为可测量、可对比的指标。
 
 ## 和常见做法的区别
 
 | | 手工问 AI | SEO 工具 | 通用 AI 爬虫 | i2magoGeo |
 | --- | --- | --- | --- | --- |
-| 覆盖多平台 | 人肉切平台 | 不适用 | 覆盖有限 | 五家官方接口 |
-| 问题集可复现 | 每次重新想问法 | — | 不固定 | 写库冻结，复测原样再问 |
-| 答案可追溯 | 靠截图 | — | 只存结论 | 原文、引用链接、检索词全留档 |
-| 前后对比 | 只能凭印象 | — | 无基线 | 基线 / 再测逐项对比 |
-| 并发跑量 | 不可能 | 可以 | 一般 | 任务级并发 + 平台全局槽位 |
+| 覆盖多平台 | 人工逐平台切换 | 不适用 | 覆盖有限 | 五家官方接口 |
+| 问题集可复现 | 每次重新表述 | — | 不固定 | 写库冻结，复测原样再问 |
+| 答案可追溯 | 截图留存 | — | 只存结论 | 原文、引用链接、检索词全留档 |
+| 前后对比 | 依赖主观印象 | — | 无基线 | 基线 / 再测逐项对比 |
+| 并发跑量 | 不可行 | 支持 | 有限 | 任务级并发 + 平台全局槽位 |
 
 ## 核心能力
 
@@ -139,7 +139,7 @@ scripts/         一键启动脚本
 SEO 优化的是「网页在搜索结果里排第几」，GEO 优化的是「品牌在 AI 生成的答案里被不被提、排第几、被怎么描述」。前者面对链接列表，后者面对模型整合后的一段话；内容布局、覆盖的信源、表达方式都不是同一套。
 
 **为什么问题里不能出现品牌名？**
-真实用户搜的是场景，不是品牌名。他们问「军训用什么湿巾」，不会问「维达冰感湿巾好不好」。带品牌名去问，AI 当然会提你，但测出来的不是真实场景。
+真实用户检索的是场景，不是品牌名。常见提问是「军训用什么湿巾」，而非「维达冰感湿巾好不好」。带品牌名提问会直接命中品牌，测到的并非真实场景。
 
 **支持哪些 AI 平台？**
 DeepSeek、Kimi、豆包（火山方舟）、元宝（腾讯）、千问（阿里）。每个平台可独立开关，关掉的平台不发请求，也不计入「样本不足」判定。
@@ -151,7 +151,7 @@ DeepSeek、Kimi、豆包（火山方舟）、元宝（腾讯）、千问（阿�
 可以，在 `.env` 的 `ENABLED_PLATFORMS` 里只留需要的平台即可。
 
 **数据会被上传到第三方吗？**
-不会。原始回答、引用链接、检索词全部存在你自己的 Postgres 里，没有外部上报。
+不会。原始回答、引用链接、检索词全部存入自建数据库，无外部上报。
 
 ## 测试
 
@@ -183,7 +183,7 @@ cd apps/api && python -m pytest
 
 **i2magoGeo** is an open-source Generative Engine Optimization (GEO) diagnostic toolkit built for the Chinese AI search ecosystem.
 
-Give it a brand name, a product category, or a website URL. It generates a fixed set of **brand-free questions**, asks them across DeepSeek, Doubao, Yuanbao, Qwen and Kimi through their official APIs, and measures how often the brand is mentioned, recommended, and at which position. Raw answers, citations and the model's own search queries are archived, so every metric stays traceable.
+Given a brand name, a product category, or a website URL, it generates a fixed set of **brand-free questions**, asks them across DeepSeek, Doubao, Yuanbao, Qwen and Kimi through their official APIs, and measures how often the brand is mentioned, recommended, and at which position. Raw answers, citations and the model's own search queries are archived, so every metric stays traceable.
 
 Run the same frozen question set again after publishing content, and the tool produces a clean before/after comparison.
 
