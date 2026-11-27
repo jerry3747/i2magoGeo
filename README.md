@@ -2,7 +2,7 @@
 
 一个自部署的 GEO 诊断工具，用于量化品牌在 AI 搜索答案中的可见度。
 
-输入品牌名、品类名或官网链接，生成一组不含品牌名的固定问题，在 DeepSeek、豆包、元宝、千问、Kimi 上采样「联网搜索 + 模型答案」，统计品牌的提及率、推荐位次与信源分布，并给出优化建议。内容发布后以同一套问题复测，输出前后对比。
+输入品牌名、品类名或官网链接。系统先判定检测对象是品牌还是品类，读取官网与公开资料推导品类边界、同义表述与竞品范围，再按问题维度**生成**一组不含品牌名的检测问题；随后在 DeepSeek、豆包、元宝、千问、Kimi 上逐题采样（官方联网搜索 + 模型生成），统计品牌提及率、推荐位次与信源分布，形成诊断报告与优化建议。内容发布后，以冻结的同一套问题复测，输出前后对比。
 
 MIT 开源，面向品牌市场团队、GEO / AEO / LLMO 顾问，以及研究 AI 搜索行为的开发者。
 
@@ -183,7 +183,7 @@ cd apps/api && python -m pytest
 
 **i2magoGeo** is an open-source Generative Engine Optimization (GEO) diagnostic toolkit built for the Chinese AI search ecosystem.
 
-Given a brand name, a product category, or a website URL, it generates a fixed set of **brand-free questions**, asks them across DeepSeek, Doubao, Yuanbao, Qwen and Kimi through their official APIs, and measures how often the brand is mentioned, recommended, and at which position. Raw answers, citations and the model's own search queries are archived, so every metric stays traceable.
+Given a brand name, a product category, or a website URL, it first resolves what is being measured, reads the brand's own site to derive the category boundary, aliases and competitor set, then **generates** dimension-based questions that never mention the brand — not a pre-built questionnaire. It asks them across DeepSeek, Doubao, Yuanbao, Qwen and Kimi through their official APIs, measures mention rate, recommendation position and source distribution, and turns the result into a diagnostic report with concrete recommendations. Republishing content is followed by a re-run against the same frozen question set, producing a before/after comparison. Raw answers, citations and the model's own search queries are archived, so every metric stays traceable.
 
 Run the same frozen question set again after publishing content, and the tool produces a clean before/after comparison.
 
